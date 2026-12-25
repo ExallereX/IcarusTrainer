@@ -1,0 +1,437 @@
+-- Mock UE4SS + Icarus environment for IcarusTrainer tests (tests/mock_test.lua, tests/preview.lua).
+-- Usage: local E = dofile(HERE .. "/mock.lua"); E.load(modDirCopy)
+local E = {}
+local nextAddr = 1000
+E.all = {}                    -- every mock game object, for E.freeWorld
+
+local function U(fields, className)
+    local o = fields or {}
+    nextAddr = nextAddr + 1
+    local a = nextAddr
+    o.__class = className or "Object"
+    o.__calls = {}
+    o.IsValid = function() return not o.__dead end
+    o.GetAddress = function() return a end
+    o.GetClass = function() return { GetFName = function() return { ToString = function() return o.__class end } end } end
+    if rawget(o, "GetFName") == nil then o.GetFName = function() return { ToString = function() return o.__class .. "_" .. a end } end end
+    E.all[#E.all + 1] = o
+    return setmetatable(o, { __index = function(t, k)
+        if type(k) == "string" and k:match("^[A-Z]") then
+            return function(self, ...)          -- unknown method: record the call
+                local c = rawget(t, "__calls")
+                c[#c + 1] = { k, ... }
+                rawset(t, "__last_" .. k, { ... })
+                return nil
+            end
+        end
+        return nil
+    end })
+end
+E.U = U
+
+local function str(s) return { ToString = function() return s end } end
+E.str = str
+function FName(s) return str(s) end
+function FText(s) return { __text = s, ToString = function() return s end } end
+
+E.logs = {}
+function print(s) E.logs[#E.logs + 1] = s; if E.echo then io.write(s) end end
+function E.logHas(pat) for _, l in ipairs(E.logs) do if l:find(pat) then return true end end return false end
+
+-- widgets ------------------------------------------------------------------
+E.widgets = {}
+local function widget(cls)
+    local w = U({}, cls)
+    w.vis = nil
+    w.SetVisibility = function(self, v) self.vis = v end
+    w.SetText = function(self, t) self.text = t.__text end
+    w.SetColorAndOpacity = function(self, c) local cc = c.SpecifiedColor or c; assert(cc.R); self.col = { cc.R, cc.G, cc.B, cc.A or 1 } end
+    w.SetFont = function(self, f) self.fontSize = f.Size; self.outline = f.OutlineSettings.OutlineSize; self.bold = f.TypefaceFontName and f.TypefaceFontName:ToString() == "Bold" end
+    w.Font = { Size = 24, TypefaceFontName = nil, OutlineSettings = { OutlineSize = 0, OutlineColor = { R = 0, G = 0, B = 0, A = 0 } } }
+    w.children = {}
+    -- UE 4.27 of this game: no OutlineSettings in the brush, draw types end at 3 (Image)
+    w.Brush = setmetatable({ DrawAs = 3, TintColor = { SpecifiedColor = { R = 1, G = 1, B = 1, A = 1 } } },
+        { __index = function(_, k) error("FSlateBrush has no " .. tostring(k)) end })
+    w.SetRenderTransformAngle = function(self, a) self.angle = a end
+    w.SetBrush = function(self) assert(self.Brush.DrawAs == 3, "brush draw type " .. tostring(self.Brush.DrawAs)); self.brushSet = (self.brushSet or 0) + 1 end
+    local function slot()
+        local s = U({}, "Slot")
+        s.SetPosition = function(self, p) assert(p.X and p.Y); self.pos = { X = p.X, Y = p.Y } end
+        s.SetAlignment = function(self, a) self.align = a end
+        s.SetAnchors = function(self, a) assert(a.Minimum and a.Maximum) end
+        s.SetZOrder = function(self, z) self.z = z end
+        s.SetSize = function(self, sz) assert(sz.X and sz.Y); self.size = { X = sz.X, Y = sz.Y } end
+        return s
+    end
+    w.AddChild = function(self, c) table.insert(self.children, c); local s = slot(); c.slotRef = s; return s end
+    w.RemoveChild = function(self, c) c.removed = true end
+    w.AddChildToCanvas = w.AddChild
+    if cls == "/Script/UMG.Border" then          -- one child; it is where the border is
+        w.SetBrush = function(self, b) assert(b.DrawAs == 3, "border needs a filled brush") end
+        w.SetBrushColor = function(self, c) self.col = { c.R, c.G, c.B, c.A } end
+        w.SetPadding = function(self, p) self.pad = { p.Left, p.Top, p.Right, p.Bottom } end
+        w.AddChild = function(self, c) assert(#self.children == 0); self.children[1] = c; c.frame = self; c.slotRef = self.slotRef; return slot() end
+    end
+    w.GetChildrenCount = function(self) return #self.children end
+    w.GetChildAt = function(self, i) return self.children[i + 1] end
+    w.RemoveChildAt = function(self, i)
+        local function kill(c) c.vis = nil; c.removed = true; for _, g in ipairs(c.children or {}) do kill(g) end end
+        local c = table.remove(self.children, i + 1)
+        if c then kill(c) end
+    end
+    E.widgets[#E.widgets + 1] = w
+    return w
+end
+E.widget = widget
+
+function StaticConstructObject(cls, outer, name, flags)
+    assert(cls and cls.__path, "bad class")
+    assert(outer, "no outer")
+    local w = widget(cls.__path)
+    local n = name:ToString()
+    w.GetFName = function() return str(n) end
+    return w
+end
+
+-- world --------------------------------------------------------------------
+local function vec(x, y, z) return { X = x, Y = y, Z = z } end
+E.vec = vec
+local function named(n, cls) return U({ GetFName = function() return str(n) end }, cls) end
+local function row(n) return { RowName = str(n), DataTableName = str("D_Test") } end
+E.row = row
+local function arr(t) return { ForEach = function(self, fn) for i, v in ipairs(t) do fn(i, { get = function() return v end }) end end } end
+E.arr = arr
+-- class chain for IsA: only what the trainer asks for
+local ISA = {
+    IcarusNPCGOAPCharacter = { "BP_NPC_Wolf_Character_C", "BP_Mount_Moa_C", "BP_NPC_Bear_Character_C" },
+    IcarusMountCharacter = { "BP_Mount_Moa_C" },
+}
+
+function E.setup()
+    E.AUTH = true
+    local tree = U({}, "WidgetTree")
+    tree.RootWidget = widget(E.rootClass or "CanvasPanel")
+    local root = tree.RootWidget
+    local old = widget("CanvasPanel"); old.GetFName = function() return str("ICT_Canvas_1_1") end
+    local game = widget("CanvasPanel"); game.GetFName = function() return str("MainScaleBox") end
+    if E.rootClass == "ScaleBox" then
+        local ov = widget("Overlay"); root.children = { ov }; ov.children = { game, old }; root = ov
+    else root.children = { game, old } end
+    E.root = root
+    E.hud = U({ WidgetTree = tree, IsInViewport = function() return true end }, "UMG_UserInterface_C")
+
+    local function actor(cls, x, y, z, fields)
+        local a = U(fields or {}, cls)
+        a.loc = vec(x, y, z)
+        a.K2_GetActorLocation = function(self) return self.loc end
+        a.bHidden = a.bHidden or false
+        a.IsA = function(self, c)
+            for _, n in ipairs(ISA[c.__cls or "?"] or {}) do if n == cls then return true end end
+            return false
+        end
+        return a
+    end
+    E.actor = actor
+    local function capsule(r, h) return U({ GetScaledCapsuleRadius = function() return r end, GetScaledCapsuleHalfHeight = function() return h end }, "CapsuleComponent") end
+
+    -- me
+    local st = U({ Health = 150, MaxHealth = 200, Stamina = 80, MaxStamina = 100, OxygenLevel = 500, MaxOxygen = 1000, FoodLevel = 300, MaxFood = 300,
+                   WaterLevel = 30, MaxWater = 300, InternalTemperature = 21, ExternalTemperature = 5, ModifiedExternalTemperature = 7,
+                   CurrentAliveState = 0, Level = 12, CurrentBiome = row("Conifer") }, "PlayerCharacterState")
+    for _, d in ipairs({ { "Health", "Health" }, { "Stamina", "Stamina" }, { "Oxygen", "OxygenLevel" }, { "Food", "FoodLevel" }, { "Water", "WaterLevel" } }) do
+        st["GetMax" .. d[1]] = function(self) return self["Max" .. d[1]] end
+        st["Set" .. d[1]] = function(self, v) assert(math.type(v) == "integer"); self[d[2]] = v; self.sets = (self.sets or 0) + 1 end
+    end
+    E.st = st
+    local mv = U({ MaxWalkSpeed = 400, MaxWalkSpeedCrouched = 200, MaxSwimSpeed = 300, JumpZVelocity = 420, GravityScale = 1.0 }, "IcarusPlayerMovementComponent")
+    local function pp() return U({ bEnabled = true }, "PostProcessComponent") end
+    local me = actor("BP_IcarusPlayerCharacterSurvival_C", 0, 0, 0, { CharacterMovement = mv, ActorState = st, CustomTimeDilation = 1.0,
+        InteractionTraceDistance = 300, bIsAiming = false, BackpackInventory = U({}, "Inventory"), PostProcess_Cold = pp(), PostProcess_Heat = pp(),
+        PostProcess_DamageIndicator = pp(), PostProcess_Water = pp(), PostProcess_OutOfWater = pp(), PostProcess_Lensflare = pp() })
+    me.HasAuthority = function() return E.AUTH end
+    me.GetVelocity = function() return vec(300, 400, 0) end
+    me.K2_SetActorLocation = function(self, l) self.loc = vec(l.X, l.Y, l.Z); self.tps = (self.tps or 0) + 1; return true end
+    me.PlayerState = U({ GetPlayerName = function() return str("Me") end }, "BP_IcarusPlayerState_C")
+    E.me, E.mv = me, mv
+
+    local friend = actor("BP_IcarusPlayerCharacterSurvival_C", 6000, 3000, 0, { CapsuleComponent = capsule(40, 90) })
+    friend.PlayerState = U({ GetPlayerName = function() return str("Buddy") end }, "BP_IcarusPlayerState_C")
+    E.friend = friend
+
+    -- creatures
+    local function npc(cls, x, y, z, rn, hp, max, lvl, f)
+        f = f or {}
+        f.ActorState = U({ Health = hp, MaxHealth = max, Level = lvl, Armor = 5, CurrentAliveState = f.dead and 1 or 0 }, "CharacterState")
+        f.AISetupRow, f.CapsuleComponent = row(rn), capsule(60, 70)
+        if ISA.IcarusNPCGOAPCharacter[1] == cls or cls ~= "BP_Mission_Trader_C" then f.AISetup, f.EpicCreatureName = row(rn), FText(f.epic or "") end
+        if cls == "BP_Mount_Moa_C" then f.MountName = FText("Speedy") end
+        return actor(cls, x, y, z, f)
+    end
+    E.npc = npc
+    E.wolf = npc("BP_NPC_Wolf_Character_C", 3000, 0, 0, "Conifer_Wolf", 60, 120, 14)
+    E.wolf.CurrentTarget = me
+    E.bear = npc("BP_NPC_Bear_Character_C", 5000, 2500, 0, "Bear", 900, 900, 22, { epic = "Old Grumpy" })
+    E.dead = npc("BP_NPC_Wolf_Character_C", 2000, 500, 0, "Dead_Wolf", 0, 120, 3, { dead = true })
+    E.moa = npc("BP_Mount_Moa_C", 2500, -1500, 0, "Moa", 200, 250, 9)
+    E.trader = npc("BP_Mission_Trader_C", 4000, -2500, 0, "Trader", 100, 100, 1)       -- not a GOAP creature: has no AISetup, no EpicCreatureName
+    E.trader.EpicCreatureName, E.trader.AISetup, E.trader.MountName = E.null("Trader.EpicCreatureName"), E.null("Trader.AISetup"), E.null("Trader.MountName")
+    E.tameC = U({ OwnerNPC = E.moa, TamedState = 1, TamingProgress = 1.0 }, "IcarusTamingComponent")
+    E.tameW = U({ OwnerNPC = E.bear, TamedState = 0, TamingProgress = 0.25 }, "IcarusTamingComponent")
+
+    -- ores
+    local function voxel(rn, x, y, z, f)
+        f = f or {}
+        f.VoxelSetupRow, f.VoxelState = row(rn), { bIsFullyMined = f.mined and 1 or 0 }
+        return actor("BP_VoxelRock_C", x, y, z, f)
+    end
+    E.voxel = voxel
+    E.iron = voxel("Voxel_Iron", 4000, 1000, 0)
+    E.gold = voxel("Gold_Voxel", 4500, -800, 0)
+    E.stone = voxel("Stone", 4200, 300, 0)
+    E.minedV = voxel("Copper", 4300, -300, 0, { mined = true })
+    E.pooled = voxel("Titanium", 4100, 100, 0, { bHidden = true })
+    E.deep = actor("BP_Deep_Mining_Ore_Deposit_C", 20000, 2000, 0, { Type = row("Platinum"), ResourceRemaining = 840 })
+    E.meta = actor("BP_MetaDeposit_C", 30000, -3000, 0, { Type = row("Exotic"), ResourceRemaining = 150, IsEmptied = false })
+    E.metaE = actor("BP_MetaDeposit_C", 30000, 3000, 0, { Type = row("Exotic"), ResourceRemaining = 0, IsEmptied = true })
+    E.cave = actor("BP_InstancedCaveEntrance_C", 15000, 500, 0)
+    E.geyser = actor("BP_EnzymeGeyser_C", 16000, -500, 0)
+    E.ship = actor("BP_DropShip_C", 400000, 9000, 0)
+    E.grave = actor("BP_Gravestone_C", 7000, 700, 0)
+
+    -- items
+    local function item(cls, rn, x, y, f)
+        f = f or {}
+        f.SpawnedContext = f.SpawnedContext or 1
+        f.ItemData = { ItemStaticData = row(rn) }
+        local a = actor(cls, x, y, 0, f)
+        a.GetAttachParentActor = function() return f.parent end
+        return a
+    end
+    E.itemOf = item
+    E.stick = item("BP_StaticItem_C", "Item_Stick", 1500, 300)
+    E.worn = item("BP_SkeletalItem_Axe_C", "Stone_Axe", 100, 0, { SpawnedContext = 2 })
+    E.carried = item("BP_SkeletalItem_Bow_C", "Wood_Bow", 100, 50, { parent = friend })
+    E.corpse = item("BP_Deer_Corpse_C", "Deer_Corpse", 1800, -300, { AISetupRowHandle = row("Deer") })
+
+    -- far rocks: one component whose foliage type turns into voxel actors, one of trees
+    local function fism(ft, mesh, pts)
+        local c = U({ CachedFoliageType = ft and named(ft, "FoliageType_InstancedStaticMesh") or nil, StaticMesh = named(mesh, "StaticMesh") }, "FLODFISMComponent")
+        c.pts, c.reads = pts, 0
+        c.GetInstanceCount = function() return #pts end
+        c.GetInstanceTransform = function(self, idx, out)
+            self.reads = self.reads + 1
+            local p = pts[idx + 1]
+            if not p then return false end
+            out.Translation, out.Scale3D = vec(p[1], p[2], p[3]), vec(1, 1, 1)
+            return true
+        end
+        return c
+    end
+    E.rocks = fism("FT_Rock_Metal_01", "SM_Rock_A", { { 25000, 1500, 0 }, { 26000, -1500, 0 }, { 4000, 1000, 0 }, { 4300, -300, 0 }, { 90000, 0, 0 } })
+    E.trees = fism("FT_Pine_01", "SM_Pine_A", { { 5000, 100, 0 }, { 5200, 100, 0 } })
+    E.byMesh = fism(nil, "SM_Voxel_GEN_02", { { 22000, 6000, 0 } })
+    local voxCls, treeCls = named("BP_VoxelRock_C", "BlueprintGeneratedClass"), named("BP_Tree_Pine_C", "BlueprintGeneratedClass")
+    E.flod = U({ Descriptions = arr({
+        { FoliageType = { __path = "/Game/FOL/FT_Rock_Metal_01.FT_Rock_Metal_01" }, Levels = arr({ { ActorReplacementClass = voxCls } }) },
+        { FoliageType = { __path = "/Game/FOL/FT_Pine_01.FT_Pine_01" }, Levels = arr({ { ActorReplacementClass = treeCls } }) },
+    }) }, "FLOD")
+    E.gameState = U({ FLOD = E.flod, ReplicatedActiveProspect = { ProspectID = str("PID-1"), LobbyName = str("My base"), ProspectDTKey = str("OpenWorld_Styx") } }, "BP_IcarusGameState_C")
+    local function comp() local c = U({ bVisible = true }, "SceneComponent"); c.SetVisibility = function(self, v) self.bVisible = v end; return c end
+    E.sky = U({ ExponentialHeightFog = comp(), VolumetricCloud = comp(), PostProcess_SandStorm = pp() }, "BP_AtmosphereController_C")
+    E.tod = U({ TimeScale = 1.0, hour = 13, min = 5 }, "TimeOfDaySubsystem")
+    E.tod.GetTimeOfDayHour = function(self) return self.hour end
+    E.tod.GetTimeOfDayMinutes = function(self) return self.min end
+    E.tod.SetTimeOfDayHour = function(self, h) self.hour, self.min = h, 0 end
+    E.tod.SetTimeScale = function(self, v) self.TimeScale = v end
+
+    local cam = U({}, "BP_IcarusPlayerCameraManager_C")
+    E.camRot = { Pitch = 0, Yaw = 0, Roll = 0 }
+    cam.GetCameraLocation = function() return vec(0, 0, 0) end
+    cam.GetCameraRotation = function() return { Pitch = E.camRot.Pitch, Yaw = E.camRot.Yaw, Roll = E.camRot.Roll } end
+    cam.GetFOVAngle = function() return 90 end
+
+    local pc = U({ Pawn = me, PlayerCameraManager = cam, UserInterface = E.hud, AssignedDropship = E.ship, AssignedGravestone = E.grave }, "BP_IcarusPlayerControllerSurvival_C")
+    E.level = U({}, "Level")
+    pc.GetOuter = function() return E.level end
+    pc.IsLocalController = function() return true end
+    pc.ignoreMove, pc.ignoreLook = 0, 0
+    pc.SetIgnoreMoveInput = function(self, b) self.ignoreMove = math.max(0, self.ignoreMove + (b and 1 or -1)) end
+    pc.SetIgnoreLookInput = function(self, b) self.ignoreLook = math.max(0, self.ignoreLook + (b and 1 or -1)) end
+    pc.SetViewTargetWithBlend = function(self, t) E.viewTarget = t end
+    pc.FOV = function(self, v) self.fov = v end
+    E.held = {}
+    pc.IsInputKeyDown = function(self, key) return E.held[key.KeyName:ToString()] == true end
+    E.axis = {}
+    pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
+    E.proxy = U({ Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    pc.BP_NetworkProxyComponent = E.proxy
+    E.pc = pc
+
+    -- libraries
+    local wll = U({}, "WidgetLayoutLibrary")
+    wll.GetViewportSize = function() return { X = 1920, Y = 1080 } end
+    wll.GetViewportScale = function() return 1.0 end
+    E.mouse = { X = -1, Y = -1 }
+    wll.GetMousePositionOnViewport = function() return { X = E.mouse.X, Y = E.mouse.Y } end
+    local sbl = U({}, "SlateBlueprintLibrary")
+    sbl.GetLocalSize = function() return E.canvasSize or { X = 1920, Y = 1080 } end
+    local wbl = U({}, "WidgetBlueprintLibrary")
+    E.inputMode = "game"
+    wbl.SetInputMode_UIOnlyEx = function() E.inputMode = "ui" end
+    wbl.SetInputMode_GameOnly = function() E.inputMode = "game" end
+    wbl.SetInputMode_GameAndUIEx = function() E.inputMode = "gameui" end
+    local ksl = U({}, "KismetSystemLibrary")
+    ksl.Conv_SoftObjectReferenceToString = function(self, sp) return sp and sp.__path and str(sp.__path) or nil end
+    E.traceHit = nil
+    ksl.LineTraceSingle = function(self, ...)
+        assert(select("#", ...) == 12, "LineTraceSingle: 12 parameters")
+        local _, _, _, _, _, _, _, out = ...
+        if not E.traceHit then return false end
+        out.ImpactPoint = E.traceHit
+        return true
+    end
+    local gs = U({}, "GameplayStatics")
+    gs.GetGameState = function() return E.gameState end
+    gs.GetCurrentLevelName = function() return str("Terrain_016") end
+    E.spawns = {}
+    gs.BeginDeferredActorSpawnFromClass = function(self, ...)       -- UE 4.27: 5 parameters
+        local n = select("#", ...)
+        if n ~= 5 then error("UFunction expected 5 parameters, received " .. n) end
+        local wc, cls, tf = ...
+        local a = U({ loc = tf.Translation, Settings = {} }, cls.__name or "CameraActor")
+        a.PointLightComponent = U({}, "PointLightComponent")
+        a.K2_SetActorLocationAndRotation = function(self, l, r) self.loc = vec(l.X, l.Y, l.Z); self.rot = r end
+        a.K2_DestroyActor = function(self) self.destroyed = true; self.__dead = true end
+        E.spawned = a; E.spawns[#E.spawns + 1] = a
+        return a
+    end
+    gs.FinishSpawningActor = function(self, ...)                     -- UE 4.27: 2 parameters
+        local n = select("#", ...)
+        if n ~= 2 then error("UFunction expected 2 parameters, received " .. n) end
+    end
+    local sub = U({}, "SubsystemBlueprintLibrary")
+    sub.GetWorldSubsystem = function(self, ctx, cls) assert(cls); return E.tod end
+    local function cls(n) return U({ __cls = n, __name = n }, "Class") end
+    E.objects = {
+        ["/Script/UMG.Default__WidgetLayoutLibrary"] = wll,
+        ["/Script/UMG.Default__WidgetBlueprintLibrary"] = wbl,
+        ["/Script/UMG.Default__SlateBlueprintLibrary"] = sbl,
+        ["/Script/Engine.Default__KismetSystemLibrary"] = ksl,
+        ["/Script/Engine.Default__GameplayStatics"] = gs,
+        ["/Script/Engine.Default__SubsystemBlueprintLibrary"] = sub,
+        ["/Script/Engine.CameraActor"] = cls("CameraActor"),
+        ["/Script/Engine.PostProcessVolume"] = cls("PostProcessVolume"),
+        ["/Script/Engine.PointLight"] = cls("PointLight"),
+        ["/Script/Icarus.TimeOfDaySubsystem"] = cls("TimeOfDaySubsystem"),
+        ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),
+        ["/Script/Icarus.IcarusMountCharacter"] = cls("IcarusMountCharacter"),
+    }
+    E.byClass = {
+        PlayerController = { pc },
+        IcarusPlayerCharacter = { me, friend },
+        IcarusNPCCharacter = { E.wolf, E.bear, E.dead, E.moa, E.trader },
+        IcarusTamingComponent = { E.tameC, E.tameW },
+        VoxelResource = { E.iron, E.gold, E.stone, E.minedV, E.pooled },
+        ResourceDeposit = { E.deep, E.meta, E.metaE },
+        InstancedCaveEntrance = { E.cave },
+        EnzymeGeyser = { E.geyser },
+        IcarusRocket = { E.ship },
+        GravestoneBase = { E.grave },
+        StaticItem = { E.stick },
+        SkeletalItem = { E.worn, E.carried, E.corpse, E.grave },
+        IcarusCorpse = { E.corpse, E.grave },
+        FLODFISMComponent = { E.rocks, E.trees, E.byMesh },
+        BP_AtmosphereController_C = { E.sky },
+    }
+end
+
+function StaticFindObject(p)
+    if E.objects[p] then return E.objects[p] end
+    if p:match("^/Script/UMG%.") then return U({ __path = p }, "Class") end
+    return nil
+end
+E.searches = {}
+function FindAllOf(c) E.searches[#E.searches + 1] = { c, E.t }; return E.byClass[c] end
+function FindFirstOf(c) return E.byClass[c] and E.byClass[c][1] or nil end
+
+Key = {}
+for _, k in ipairs({ "LEFT_MOUSE_BUTTON", "INS", "F8", "UP_ARROW", "DOWN_ARROW", "PAGE_UP", "PAGE_DOWN", "LEFT_ARROW",
+    "RIGHT_ARROW", "RETURN", "BACKSPACE", "DEL", "ESCAPE", "SPACE", "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX",
+    "SEVEN", "EIGHT", "NINE", "NUM_ZERO", "NUM_ONE", "NUM_TWO", "NUM_THREE", "NUM_FOUR", "NUM_FIVE", "NUM_SIX", "NUM_SEVEN",
+    "NUM_EIGHT", "NUM_NINE", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F9", "F10", "F11", "F12", "XBUTTON_ONE", "XBUTTON_TWO",
+    "MIDDLE_MOUSE_BUTTON", "CAPS_LOCK", "TAB", "HOME", "END", "MULTIPLY", "ADD", "SUBTRACT", "DIVIDE", "DECIMAL" }) do Key[k] = k end
+for c = 65, 90 do Key[string.char(c)] = string.char(c) end
+E.binds = {}
+function RegisterKeyBind(k, fn) E.binds[k] = fn end
+function LoopAsync(ms, fn) E.loopFn = fn end
+function ExecuteInGameThread(fn) fn() end
+E.hooks = {}
+function RegisterHook(name, fn) E.hooks[name] = fn; return 1, 2 end
+function RegisterLoadMapPreHook(fn) E.hooks.loadmap = fn end
+EngineTickAvailable = true
+E.shared = {}                              -- UE4SS shared variables: survive a mod restart
+ModRef = { GetSharedVariable = function(_, n) return E.shared[n] end, SetSharedVariable = function(_, n, v) E.shared[n] = v end }
+function LoopInGameThreadAfterFrames(n, fn) E.frameFn = fn; return 77 end
+function CancelDelayedAction(h) E.cancelled = h; E.frameFn = function() end; return true end
+function ClearAllDelayedActions() return 0 end
+function RestartCurrentMod() E.restarted = true end
+
+-- Free every object of the current world: any later read, write or call on one is counted in
+-- E.touched (in the game that is freed memory). Class objects, libraries and assets survive.
+E.touched = {}
+-- what UE4SS returns for an empty object property: only IsValid is safe, anything else crashes the game
+function E.null(label)
+    local function touch(_, k) E.touched[#E.touched + 1] = label .. " (empty)." .. tostring(k) .. "\n" .. debug.traceback("", 2) end
+    return setmetatable({ IsValid = function() return false end }, { __index = touch, __newindex = touch })
+end
+function E.freeWorld()
+    for _, o in ipairs(E.all) do
+        local cls = o.__class
+        if not (cls == "Class" or cls:find("Library$") or cls:find("Statics$")) then
+            for k in pairs(o) do rawset(o, k, nil) end
+            local function touch(_, k) E.touched[#E.touched + 1] = cls .. "." .. tostring(k) .. "\n" .. debug.traceback("", 2) end
+            setmetatable(o, { __index = touch, __newindex = touch })
+        end
+    end
+    E.all, E.widgets, E.byClass = {}, {}, {}
+end
+
+E.t = 0
+os.clock = function() return E.t end
+
+function E.load(dir, settings)
+    os.execute('mkdir -p "' .. dir .. 'Scripts"')
+    os.execute('cp "' .. E.src .. 'Scripts/main.lua" "' .. dir .. 'Scripts/main.lua"')
+    for _, f in ipairs({ "settings.txt", "markers.txt" }) do os.remove(dir .. f) end
+    os.execute('rm -f "' .. dir .. '"profile_*.txt')
+    local f = io.open(dir .. "settings.txt", "w"); f:write(settings or ""); f:close()
+    dofile(dir .. "Scripts/main.lua")
+end
+
+function E.tick(n) for _ = 1, (n or 1) do E.t = E.t + 0.05; (E.frameFn or E.loopFn)() end end
+function E.press(k) assert(E.binds[k], "no bind " .. k); E.binds[k](); E.tick() end
+
+function E.texts()
+    local out = {}
+    for _, w in ipairs(E.widgets) do
+        if w.vis == 3 and (not w.frame or w.frame.vis == 3) and w.text and w.__class == "/Script/UMG.TextBlock" then out[#out + 1] = w end
+    end
+    return out
+end
+function E.shown() local s = {}; for _, w in ipairs(E.texts()) do s[#s + 1] = w.text end; return table.concat(s, "|") end
+function E.find(pat)
+    for _, w in ipairs(E.texts()) do if w.text:find(pat) then return w end end
+    return nil
+end
+function E.click(x, y) E.mouse.X, E.mouse.Y = x, y; E.tick(); E.press("LEFT_MOUSE_BUTTON"); E.tick() end
+function E.clickText(pat, dx, dy)
+    local w = assert(E.find(pat), "text not on screen: " .. pat)
+    E.click(w.slotRef.pos.X + (dx or 2), w.slotRef.pos.Y + (dy or 0))
+end
+function E.type(s)
+    for ch in s:gmatch(".") do
+        if ch == " " then E.press("SPACE") else E.press(ch:upper()) end
+    end
+end
+
+return E

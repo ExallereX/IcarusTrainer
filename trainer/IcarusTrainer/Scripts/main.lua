@@ -1,0 +1,3375 @@
+--[[
+  IcarusTrainer - trainer mod for ICARUS (UE 4.27, UE4SS 4.0.0 Lua), ModernGUI v1
+
+  Tabs
+    Visuals    : ESP for creatures, tames, ores, exotics, caves, points, players, items
+    Info       : stats panel with time left, clock, creature card
+    Player     : survival refill and movement (host / solo), interact reach, inventory sort
+    Navigation : freecam, teleport (host / solo), waypoints, death marker
+    World      : FOV, fullbright, fog and screen effects, time of day (host / solo)
+    Keybinds   : any feature on a key, Toggle or Hold
+    Settings   : profiles, interface, reset
+
+  Host rules
+    Survival stats, movement, teleport and time belong to the host. As a client or on a
+    dedicated server those entries are greyed out and nothing is written.
+
+  Keys
+    INSERT / F8   open / close menu        UP / DOWN / LEFT / RIGHT / ENTER   keyboard control
+    F6            ESP on/off (default keybind, change it in Keybinds)
+--]]
+
+local VERSION = "0.1.0"
+
+------------------------------------------------------------------------------
+-- User config
+------------------------------------------------------------------------------
+local KEYS = { menu = "INS", menuAlt = "F8" }
+
+local CFG = {
+    ESP_POOL = 150,         -- max ESP labels / dots on screen
+    ACTORS_PER_FRAME = 25,  -- actors read per frame in a scan job
+    MARK_POOL = 24,         -- max waypoint labels
+    FALLBACK_MS = 8,        -- loop interval if the per-frame hook is unavailable
+    GRACE_SEC = 5, LEAVE_SEC = 15,   -- wait after a load before touching game objects
+    MERGE_SEC = 0.5,        -- ESP list rebuilt from the scan results (pure Lua)
+    SEARCH_GAP = 0.15,      -- at least this long between two object searches
+    COST_K = 150,           -- a search that took c seconds is repeated after c * COST_K seconds at the earliest
+    TAG = "ICT_",           -- prefix of every widget we create
+    COMPS_PER_FRAME = 60,   -- foliage components classified per frame
+    INST_PER_FRAME = 40,    -- instance positions read per frame while components are new
+    INST_REFRESH = 6,       -- and once everything was read once
+    INST_MAX = 2000,        -- instances per component
+    REBUILD_SEC = 120,      -- foliage component list rebuilt this often
+}
+local FRAME = { hook = false, handle = nil }
+local reloadTrainer          -- defined after the main loop
+
+------------------------------------------------------------------------------
+-- Settings (saved to settings.txt next to Scripts/)
+------------------------------------------------------------------------------
+local S = {
+    -- visuals
+    esp = true, espCreature = true, espTame = true, espPlayers = true, espOre = true, espFarOre = true, espDeep = true, espExotic = true,
+    espCave = true, espPoint = true, espShip = true, espItem = true, espCorpse = false,
+    liveRange = 150, oreRange = 200, farRange = 300, deepRange = 1500, poiRange = 800, itemRange = 60,
+    espMax = 60, oreMax = 40, espDist = true, espDots = true, espLevel = true, espHealth = true, npcBox = true, plrBox = true, plrLine = false,
+    boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
+    -- info
+    infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12,
+    cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
+    -- player
+    keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
+    speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, reach = 1.0, sortBy = 0,
+    -- navigation
+    freecam = false, fcSpeed = 10, fcLook = 1.0, marksOn = true, markRange = 5000, deathMark = true,
+    -- world
+    fov = 0, fullbright = false, fbBias = 2.5, fbLight = true, fbRadius = 25, fbPower = 50,
+    noFog = false, noClouds = false, noScreenFx = false, todScale = 1.0,
+    -- interface
+    menuSize = 13, menuAnim = true, mouseMenu = true, profiles = "", profile = "", cfgRev = 0,
+}
+
+------------------------------------------------------------------------------
+-- Keybinds: features that can get a key, toggle (1) or hold (2)
+------------------------------------------------------------------------------
+local BINDABLE = {
+    { id = "esp",         name = "ESP",                 kind = "bool" },
+    { id = "espCreature", name = "Creatures",           kind = "bool" },
+    { id = "espOre",      name = "Ores",                kind = "bool" },
+    { id = "espFarOre",   name = "Far ore rocks",       kind = "bool" },
+    { id = "espItem",     name = "Items",               kind = "bool" },
+    { id = "infoOn",      name = "Stats panel",         kind = "bool" },
+    { id = "freecam",     name = "Freecam",             kind = "bool" },
+    { id = "fcTeleport",  name = "Teleport to freecam", kind = "action", host = true },
+    { id = "tpBack",      name = "Teleport back",       kind = "action", host = true },
+    { id = "addMark",     name = "Add waypoint",        kind = "action" },
+    { id = "fullbright",  name = "Fullbright",          kind = "bool" },
+    { id = "noFog",       name = "No fog",              kind = "bool" },
+    { id = "keepStamina", name = "Keep stamina full",   kind = "bool", host = true },
+    { id = "keepOxygen",  name = "Keep oxygen full",    kind = "bool", host = true },
+    { id = "speed",       name = "Move speed",          kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
+    { id = "jump",        name = "Jump height",         kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
+    { id = "timeScale",   name = "Time speed",          kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
+    { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
+    { id = "sortInv",     name = "Sort backpack",       kind = "action" },
+}
+-- ores by the words in the game's own row names; anything else is "Other"
+local ORES = {
+    { id = "iron",     label = "Iron",      keys = { "iron", "metal" },         col = "#d6a48c" },
+    { id = "copper",   label = "Copper",    keys = { "copper" },                col = "#ff8a4a" },
+    { id = "gold",     label = "Gold",      keys = { "gold" },                  col = "#ffd23a" },
+    { id = "aluminium",label = "Aluminium", keys = { "alumin", "bauxite" },     col = "#cfd8e6" },
+    { id = "platinum", label = "Platinum",  keys = { "platinum" },              col = "#e6e2ff" },
+    { id = "titanium", label = "Titanium",  keys = { "titanium" },              col = "#93b8e8" },
+    { id = "coal",     label = "Coal",      keys = { "coal" },                  col = "#9a9aa6" },
+    { id = "oxite",    label = "Oxite",     keys = { "oxite" },                 col = "#58c8ff" },
+    { id = "sulfur",   label = "Sulfur",    keys = { "sulfur", "sulphur" },     col = "#eaff4a" },
+    { id = "silica",   label = "Silica",    keys = { "silica" },                col = "#f3e6c2" },
+    { id = "lithium",  label = "Lithium",   keys = { "lithium" },               col = "#7af0ff" },
+    { id = "salt",     label = "Salt",      keys = { "salt" },                  col = "#ffffff" },
+    { id = "ruby",     label = "Ruby",      keys = { "ruby" },                  col = "#ff4468" },
+    { id = "lead",     label = "Lead",      keys = { "lead" },                  col = "#8fa0b8" },
+    { id = "ice",      label = "Ice",       keys = { "ice" },                   col = "#a8e4ff" },
+    { id = "stone",    label = "Stone",     keys = { "stone", "rock" },         col = "#a09888", off = true },
+    { id = "other",    label = "Other",     keys = {},                          col = "#ffd45a" },
+}
+for _, o in ipairs(ORES) do S["ore_" .. o.id] = not o.off end
+
+local BINDABLE_BY_ID = {}
+for _, f in ipairs(BINDABLE) do
+    BINDABLE_BY_ID[f.id] = f
+    S["key_" .. f.id] = ""
+    S["kmode_" .. f.id] = 1
+end
+S.key_esp = "F6"
+
+-- keys that can be bound: UE4SS key name -> { Unreal FKey name (hold polling), label }
+local BINDKEYS = {}
+do
+    local function addKey(ue4ss, fkey, label) BINDKEYS[ue4ss] = { fkey = fkey, label = label or fkey } end
+    for c = string.byte("A"), string.byte("Z") do local ch = string.char(c); addKey(ch, ch) end
+    local words = { "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE" }
+    local fks = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+    for i, w in ipairs(words) do
+        addKey(w, fks[i], tostring(i - 1))
+        addKey("NUM_" .. w, "NumPad" .. fks[i], "Num " .. (i - 1))
+    end
+    for i = 1, 12 do if i ~= 8 then addKey("F" .. i, "F" .. i) end end   -- F8 opens the menu
+    addKey("XBUTTON_ONE", "ThumbMouseButton", "Mouse 4")
+    addKey("XBUTTON_TWO", "ThumbMouseButton2", "Mouse 5")
+    addKey("MIDDLE_MOUSE_BUTTON", "MiddleMouseButton", "Mouse 3")
+    addKey("CAPS_LOCK", "CapsLock", "Caps Lock")
+    addKey("TAB", "Tab", "Tab")
+    addKey("HOME", "Home", "Home")
+    addKey("END", "End", "End")
+    addKey("MULTIPLY", "Multiply", "Num *")
+    addKey("ADD", "Add", "Num +")
+    addKey("SUBTRACT", "Subtract", "Num -")
+    addKey("DIVIDE", "Divide", "Num /")
+    addKey("DECIMAL", "Decimal", "Num .")
+end
+
+
+------------------------------------------------------------------------------
+-- Logging / small helpers
+------------------------------------------------------------------------------
+local function log(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    print("[ICT] " .. (ok and msg or tostring(fmt)) .. "\n")
+end
+
+local ERRS = { msg = {}, t = {}, once = {} }
+local function logErr(tag, err)
+    local m = tostring(err)
+    local now = os.clock()
+    if ERRS.msg[tag] == m and (now - (ERRS.t[tag] or 0)) < 10 then return end
+    ERRS.msg[tag], ERRS.t[tag] = m, now
+    log("ERROR in %s: %s", tag, m)
+end
+local function logOnce(tag, fmt, ...)
+    if ERRS.once[tag] then return end
+    ERRS.once[tag] = true
+    log(fmt, ...)
+end
+
+local function valid(o)
+    if o == nil then return false end
+    local ok, r = pcall(function() return o:IsValid() end)
+    return ok and r == true
+end
+
+local function unwrap(v)
+    if type(v) == "userdata" or type(v) == "table" then
+        local ok, r = pcall(function() return v:get() end)
+        if ok and r ~= nil then return r end
+    end
+    return v
+end
+
+local function toStr(v)
+    if v == nil then return nil end
+    if type(v) == "string" then return v end
+    local ok, s = pcall(function() return v:ToString() end)
+    if ok and type(s) == "string" then return s end
+    return nil
+end
+
+-- An empty object property comes back as an object around null. Only IsValid may be called on it:
+-- anything else reads address 0x10 and kills the game, pcall does not help (AstroTrainer, 22 Dec).
+local function className(o)
+    if not valid(o) then return "?" end
+    local ok, s = pcall(function() return o:GetClass():GetFName():ToString() end)
+    return ok and s or "?"
+end
+
+local function addr(o)
+    local ok, a = pcall(function() return o:GetAddress() end)
+    return ok and a or tostring(o)
+end
+
+local function clamp(v, lo, hi) if v < lo then return lo elseif v > hi then return hi end return v end
+
+-- "BP_NPC_Wolf_Character_C" -> "NPC Wolf Character", "BP_SkeletalItem_Axe_C" -> "Axe"
+local function prettyClass(n)
+    n = (n or "?"):gsub("_C$", ""):gsub("^BP_", ""):gsub("^SkeletalItem_", ""):gsub("^StaticItem_", "")
+    n = n:gsub("^Item_", ""):gsub("^item_", ""):gsub("_?%d+[a-z]?$", ""):gsub("_?%d+$", "")
+    n = n:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("%s+", " ")
+    return n
+end
+
+local function vlen(dx, dy, dz) return math.sqrt(dx * dx + dy * dy + dz * dz) end
+
+------------------------------------------------------------------------------
+-- Settings persistence
+------------------------------------------------------------------------------
+local modDir = (function()
+    local src = debug.getinfo(1, "S").source or ""
+    src = src:gsub("^@", "")
+    return src:match("^(.*[/\\])Scripts[/\\][^/\\]+$") or ""
+end)()
+local SET = { file = modDir .. "settings.txt", defaults = {}, saveDue = nil }
+
+local function loadSettings(path, skip)
+    local f = io.open(path or SET.file, "r")
+    if not f then return false end
+    for line in f:lines() do
+        local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+        if k and S[k] ~= nil and not (skip and skip[k]) then
+            if type(S[k]) == "boolean" then S[k] = (v == "true")
+            elseif type(S[k]) == "number" then S[k] = tonumber(v) or S[k]
+            elseif type(S[k]) == "string" then S[k] = v end
+        end
+    end
+    f:close()
+    return true
+end
+
+local function saveSoon() SET.saveDue = os.clock() + 1.0 end
+local function saveSettings(path, skip)
+    local f = io.open(path or SET.file, "w")
+    if not f then return false end
+    local keys = {}
+    for k in pairs(S) do if not (skip and skip[k]) then keys[#keys + 1] = k end end
+    table.sort(keys)
+    for _, k in ipairs(keys) do f:write(k, " = ", tostring(S[k]), "\n") end
+    f:close()
+    return true
+end
+
+for k, v in pairs(S) do SET.defaults[k] = v end
+pcall(loadSettings)
+S.freecam = false            -- live states never come back on by themselves
+
+------------------------------------------------------------------------------
+-- Game access
+------------------------------------------------------------------------------
+local cache = {}
+
+local function getPC()
+    if valid(cache.pc) then return cache.pc end
+    cache.pc = nil
+    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+        if valid(pc) then
+            local ok, isLocal = pcall(function() return pc:IsLocalController() end)
+            if ok and isLocal then cache.pc = pc; break end
+        end
+    end
+    return cache.pc
+end
+
+local function getPawn(pc)
+    pc = pc or getPC()
+    if not pc then return nil end
+    local p = pc.Pawn
+    if valid(p) then return p end
+    return nil
+end
+
+local function hasAuth(actor)
+    if not valid(actor) then return false end
+    local ok, r = pcall(function() return actor:HasAuthority() end)
+    return ok and r == true
+end
+
+local function lib(path)
+    local o = cache[path]
+    if not valid(o) then o = StaticFindObject(path); cache[path] = o end
+    return o
+end
+local function wll() return lib("/Script/UMG.Default__WidgetLayoutLibrary") end
+local function ksl() return lib("/Script/Engine.Default__KismetSystemLibrary") end
+local function kml() return lib("/Script/Engine.Default__KismetMathLibrary") end
+
+local function actorLoc(a)
+    local ok, l = pcall(function() return a:K2_GetActorLocation() end)
+    if ok and l and l.X then return l.X, l.Y, l.Z end
+    return nil
+end
+
+------------------------------------------------------------------------------
+-- Overlay: our own CanvasPanel added to a game widget that lives in the viewport
+-- (UMG_UserInterface_C, the survival HUD of the player controller).
+------------------------------------------------------------------------------
+local Z = { dot = 1, label = 3, mark = 4, hud = 6, guiRect = 10, guiText = 11, toast = 12 }
+local UI = { ready = false, failMsg = nil, nextTry = 0, labels = {}, dots = {}, marks = {}, classCache = {}, nameCounter = 0 }
+-- follow object properties, every step checked: UI.sub(a, "ItemComponent", "ItemType"); nil if one is empty
+function UI.sub(o, ...)
+    for _, k in ipairs({ ... }) do
+        if not valid(o) then return nil end
+        local ok, v = pcall(function() return o[k] end)
+        o = ok and v or nil
+    end
+    return valid(o) and o or nil
+end
+
+local function setZ(slot, z) pcall(function() slot:SetZOrder(z) end) end
+
+local function uclass(path)
+    local c = UI.classCache[path]
+    if not valid(c) then c = StaticFindObject(path); UI.classCache[path] = c end
+    if not valid(c) then error("class not found: " .. path) end
+    return c
+end
+
+local function newWidget(classPath, base)
+    UI.nameCounter = UI.nameCounter + 1
+    local name = string.format("%s%s_%d_%d", CFG.TAG, base, os.time() % 1000000, UI.nameCounter)
+    local obj = StaticConstructObject(uclass(classPath), UI.tree, FName(name), 0)
+    if not valid(obj) then error("could not construct " .. classPath) end
+    return obj
+end
+
+local function setFontSize(tb, size)
+    pcall(function() local f = tb.Font; f.Size = size; tb:SetFont(f) end)
+end
+
+local function color(r, g, b, a)
+    return { SpecifiedColor = { R = r, G = g, B = b, A = a or 1.0 }, ColorUseRule = 0 }
+end
+
+local function newText(size)
+    local tb = newWidget("/Script/UMG.TextBlock", "Txt")
+    setFontSize(tb, size)
+    pcall(function()
+        tb:SetShadowOffset({ X = 1, Y = 1 })
+        tb:SetShadowColorAndOpacity({ R = 0, G = 0, B = 0, A = 0.9 })
+    end)
+    return tb
+end
+
+local function moveSlot(e, x, y, w, h)
+    if e.x == nil or math.abs(e.x - x) > 0.4 or math.abs(e.y - y) > 0.4 then
+        e.slot:SetPosition({ X = x, Y = y }); e.x, e.y = x, y
+    end
+    if w and (e.w == nil or math.abs(e.w - w) > 0.4 or math.abs(e.h - h) > 0.4) then
+        e.slot:SetSize({ X = w, Y = h }); e.w, e.h = w, h
+    end
+end
+local function showEl(e) if not e.shown then e.widget:SetVisibility(3); e.shown = true end end
+local function hideEl(e) if e.shown then e.widget:SetVisibility(1); e.shown = false end end
+
+-- A label sits in a UMG Border: the border takes the size of its text, so the background always fits.
+-- noBg = plain text (numbers on a bar, the X). If the border can't be made the text stays plain.
+local function newLabel(size, alignY, z, noBg)
+    local tb = newText(size)
+    local bg = not noBg and UI.textFrame and UI.textFrame() or nil
+    local w = bg or tb
+    local slot = UI.canvas:AddChildToCanvas(w)
+    setZ(slot, z or Z.label)
+    pcall(function() slot:SetAutoSize(true); slot:SetAlignment({ X = 0.5, Y = alignY or 1.0 }) end)
+    if bg then bg:AddChild(tb); tb:SetVisibility(3) end
+    w:SetVisibility(1)
+    local l = { widget = w, tb = tb, bg = bg, slot = slot, text = nil, ckey = nil, shown = false }
+    UI.allText[#UI.allText + 1] = l
+    UI.styleText(l)
+    return l
+end
+
+local function setLabel(l, text, col, x, y)
+    if l.text ~= text then l.tb:SetText(FText(text)); l.text = text end
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3]
+    if l.ckey ~= ck then l.tb:SetColorAndOpacity(color(col[1], col[2], col[3], 1)); l.ckey = ck end
+    moveSlot(l, x, y)
+    showEl(l)
+end
+
+-- This game's engine has no rounded boxes (ESlateBrushDrawType ends at Image, the brush has no
+-- OutlineSettings), so everything is a plain filled rectangle: an Image brush without a texture.
+local function styleBrush(img)
+    return pcall(function()
+        local b = img.Brush
+        b.DrawAs = 3
+        local t = b.TintColor.SpecifiedColor
+        t.R, t.G, t.B, t.A = 1, 1, 1, 1
+        img:SetBrush(b)
+    end)
+end
+
+local function newImage(base, z)
+    local img = newWidget("/Script/UMG.Image", base)
+    local slot = UI.canvas:AddChildToCanvas(img)
+    setZ(slot, z)
+    pcall(function() slot:SetAutoSize(false) end)
+    img:SetVisibility(1)
+    return img, slot
+end
+
+local function newDot(z)
+    local img, slot = newImage("Dot", z or Z.dot)
+    styleBrush(img)
+    pcall(function() slot:SetAlignment({ X = 0.5, Y = 0.5 }) end)
+    return { widget = img, img = img, slot = slot, shown = false }
+end
+
+local function setDot(d, x, y, size, col)
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3]
+    if d.ckey ~= ck then d.img:SetColorAndOpacity({ R = col[1], G = col[2], B = col[3], A = 1 }); d.ckey = ck end
+    moveSlot(d, x, y, size, size)
+    showEl(d)
+end
+
+-- background and outline of every world / HUD text (not the menu)
+UI.allText = {}
+function UI.textFrame()
+    local ok, b = pcall(function()
+        if not UI.bgBrush then                    -- an Image whose brush the frames copy: a filled box
+            UI.bgBrush = newImage("BgBrush", Z.dot)
+            styleBrush(UI.bgBrush)
+        end
+        local f = newWidget("/Script/UMG.Border", "Bg")
+        f:SetBrush(UI.bgBrush.Brush)
+        return f
+    end)
+    if ok and valid(b) then return b end
+    logOnce("textFrame", "text background not available: %s", tostring(b))
+    return nil
+end
+function UI.styleText(l)
+    if l.out ~= S.textOut and not (l.out == nil and S.textOut == 0) then
+        pcall(function()
+            local f = l.tb.Font
+            local o = f.OutlineSettings
+            o.OutlineSize = math.floor(S.textOut)
+            local c = o.OutlineColor
+            c.R, c.G, c.B, c.A = 0, 0, 0, 1
+            l.tb:SetFont(f)
+        end)
+        l.out = S.textOut
+    end
+    local a = S.textBg and S.textBgA / 100 or 0
+    if l.bg and l.bgA ~= a then
+        local p = a > 0 and 1 or 0
+        pcall(function()
+            l.bg:SetBrushColor({ R = 0.004, G = 0.005, B = 0.007, A = a })
+            l.bg:SetPadding({ Left = 5 * p, Top = p, Right = 5 * p, Bottom = p })
+        end)
+        l.bgA = a
+    end
+end
+
+-- ModernGUI drawing layer (immediate mode over pooled widgets)
+local G = { built = false, wx = nil, wy = nil, shown = false, hits = {}, focus = {}, focusNew = {}, fps = 0, alpha = 1 }
+local GP = { rects = {}, texts = {}, ri = 0, ti = 0 }
+
+local function gBegin() GP.ri, GP.ti = 0, 0; G.hits, G.focusNew = {}, {} end
+
+local function gRect(x, y, w, h, col, a, radius, pill)
+    GP.ri = GP.ri + 1
+    local e = GP.rects[GP.ri]
+    if not e then
+        local img, slot = newImage("GuiR", Z.guiRect)
+        e = { widget = img, img = img, slot = slot, shown = false }
+        GP.rects[GP.ri] = e
+    end
+    if not e.style then styleBrush(e.img); e.style = true end
+    a = (a or 1) * G.alpha
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3] .. "," .. a
+    if e.ckey ~= ck then e.img:SetColorAndOpacity({ R = col[1], G = col[2], B = col[3], A = a }); e.ckey = ck end
+    moveSlot(e, x, y, math.max(1, w), math.max(1, h))
+    showEl(e)
+end
+
+local function setFontStyle(tb, size, bold)
+    pcall(function()
+        local f = tb.Font
+        f.Size = size
+        f.TypefaceFontName = FName(bold and "Bold" or "Regular")
+        tb:SetFont(f)
+    end)
+end
+
+local function gText(txt, x, y, col, size, ax, ay, bold)
+    GP.ti = GP.ti + 1
+    local e = GP.texts[GP.ti]
+    if not e then
+        local tb = newText(13)
+        local slot = UI.canvas:AddChildToCanvas(tb)
+        setZ(slot, Z.guiText)
+        pcall(function() slot:SetAutoSize(true) end)
+        tb:SetVisibility(1)
+        e = { widget = tb, tb = tb, slot = slot, shown = false }
+        GP.texts[GP.ti] = e
+    end
+    if e.text ~= txt then e.tb:SetText(FText(txt)); e.text = txt end
+    local fk = size .. (bold and "b" or "")
+    if e.fk ~= fk then setFontStyle(e.tb, size, bold); e.fk = fk end
+    ax, ay = ax or 0, ay or 0.5
+    local ak = ax .. "," .. ay
+    if e.ak ~= ak then pcall(function() e.slot:SetAlignment({ X = ax, Y = ay }) end); e.ak = ak end
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3] .. "," .. G.alpha
+    if e.ckey ~= ck then e.tb:SetColorAndOpacity(color(col[1], col[2], col[3], G.alpha)); e.ckey = ck end
+    moveSlot(e, x, y)
+    showEl(e)
+end
+
+local function gEnd()
+    for i = GP.ri + 1, #GP.rects do hideEl(GP.rects[i]) end
+    for i = GP.ti + 1, #GP.texts do hideEl(GP.texts[i]) end
+    G.focus = G.focusNew
+end
+
+local function hideGui()
+    for _, e in ipairs(GP.rects) do hideEl(e) end
+    for _, e in ipairs(GP.texts) do hideEl(e) end
+    G.shown = false
+end
+
+local function hit(x, y, w, h, fn) G.hits[#G.hits + 1] = { x = x, y = y, w = w, h = h, fn = fn } end
+
+-- remove canvases left behind by a previous load of this mod (hot reload)
+function UI.cleanRoot(root)
+    pcall(function()
+        for i = root:GetChildrenCount() - 1, 0, -1 do
+            local c = root:GetChildAt(i)
+            if valid(c) then
+                local nm = c:GetFName():ToString()
+                if nm:sub(1, #CFG.TAG) == CFG.TAG then root:RemoveChildAt(i); log("removed old overlay %s", nm) end
+            end
+        end
+    end)
+end
+
+-- Host = the survival HUD only (station, title and loading screens keep the trainer off).
+-- The canvas goes on the first panel from the root down that takes several children.
+UI.PANELS = { CanvasPanel = true, Overlay = true }
+function UI.findHost()
+    local pc = cache.pc
+    if not valid(pc) or not className(pc):find("Survival") then return nil end
+    local w = UI.sub(pc, "UserInterface")
+    if not w then return nil end
+    local okV, inv = pcall(function() return w:IsInViewport() end)
+    if okV and inv ~= true then return nil end
+    local p = UI.sub(w, "WidgetTree", "RootWidget")
+    for _ = 1, 6 do
+        if not p then return nil end
+        local cn = className(p)
+        if UI.PANELS[cn] then return w, p end
+        logOnce("root" .. cn, "overlay: root is a %s, looking inside", cn)
+        local ok, c = pcall(function() return p:GetChildAt(0) end)
+        p = ok and valid(c) and c or nil
+    end
+    return nil
+end
+-- size of our canvas against the screen: a scaled HUD root would shift everything drawn
+function UI.measure(pc)
+    local now = os.clock()
+    if now < (UI.measAt or 0) then return end
+    UI.measAt = now + 1
+    local vs, sc = wll():GetViewportSize(pc), wll():GetViewportScale(pc)
+    if not vs or (vs.X or 0) <= 0 or not sc or sc <= 0 then return end
+    local key = vs.X .. "x" .. vs.Y .. "@" .. sc
+    if UI.measKey == key then return end
+    local g = lib("/Script/UMG.Default__SlateBlueprintLibrary")
+    local ok, sz = pcall(function() return g:GetLocalSize(UI.canvas:GetCachedGeometry()) end)
+    if not ok or not sz or type(sz.X) ~= "number" or sz.X < 200 then
+        UI.measTry = (UI.measTry or 0) + 1
+        if UI.measTry > 20 then UI.measKey, UI.measTry = key, 0; log("overlay: canvas size not readable (%s), using the screen scale", tostring(ok and sz and sz.X or sz)) end
+        return
+    end
+    UI.measKey, UI.measTry = key, 0
+    local want = vs.X / sc
+    UI.canvasW = math.abs(sz.X - want) > 2 and sz.X or nil
+    UI.mk = UI.canvasW and UI.canvasW / want or 1
+    log("overlay: canvas %.0f x %.0f, screen %s, factor %.3f", sz.X, sz.Y or 0, key, UI.mk)
+end
+
+function UI.build()
+    local host, root = UI.findHost()
+    if not host then return false, "no HUD widget in the viewport yet" end
+    local tree
+    pcall(function() tree = host.WidgetTree end)
+    if not valid(tree) then return false, "HUD widget has no WidgetTree" end
+    UI.host, UI.tree, UI.root = host, tree, root
+    UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
+    UI.coordLabel = nil
+    UI.hud, UI.canvasW, UI.mk, UI.measKey = nil, nil, nil, nil
+    UI.allText, UI.bgBrush, UI.textKey = {}, nil, nil
+    UI.cleanRoot(root)
+    UI.textSize = nil
+
+    local canvas = newWidget("/Script/UMG.CanvasPanel", "Canvas")
+    local slot = root:AddChild(canvas)
+    pcall(function()
+        slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+        slot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+        slot:SetZOrder(10000)
+    end)
+    pcall(function() slot:SetHorizontalAlignment(0); slot:SetVerticalAlignment(0) end)   -- overlay / box roots: fill
+    canvas:SetVisibility(3)
+    UI.canvas = canvas
+
+    for i = 1, CFG.ESP_POOL do UI.dots[i] = newDot(Z.dot) end
+    for i = 1, CFG.ESP_POOL do UI.labels[i] = newLabel(S.textSize, 1.0, Z.label) end
+    for i = 1, CFG.MARK_POOL do UI.mdots[i] = newDot(Z.mark); UI.marks[i] = newLabel(S.textSize, 1.0, Z.mark) end
+    UI.textSize = S.textSize
+
+    GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
+    G.built = true
+
+    local TT = newLabel(14, 0, Z.toast)
+    local tslot = TT.slot
+    pcall(function()
+        tslot:SetAnchors({ Minimum = { X = 0.5, Y = 0 }, Maximum = { X = 0.5, Y = 0 } })
+        tslot:SetPosition({ X = 0, Y = 60 })
+    end)
+    TT.until_ = 0
+    UI.toast = TT
+    UI.ready = true
+    log("overlay attached to %s (root %s)", className(host), className(root))
+    return true
+end
+
+function UI.alive() return UI.ready and valid(UI.canvas) and valid(UI.host) end
+
+function UI.applyTextSize()
+    local key = tostring(S.textBg) .. S.textBgA .. "," .. S.textOut
+    if UI.textKey ~= key then
+        UI.textKey = key
+        for _, l in ipairs(UI.allText) do UI.styleText(l) end
+    end
+    if UI.textSize == S.textSize then return end
+    for _, l in ipairs(UI.labels) do setFontSize(l.tb, S.textSize) end
+    for _, l in ipairs(UI.marks) do setFontSize(l.tb, S.textSize) end
+    UI.textSize = S.textSize
+end
+
+function UI.hideWorld()
+    for _, l in ipairs(UI.labels) do pcall(hideEl, l) end
+    for _, d in ipairs(UI.dots) do pcall(hideEl, d) end
+    for _, l in ipairs(UI.marks) do pcall(hideEl, l) end
+    for _, d in ipairs(UI.mdots or {}) do pcall(hideEl, d) end
+    for _, d in ipairs(UI.lines or {}) do pcall(hideEl, d) end
+    if UI.coordLabel then pcall(hideEl, UI.coordLabel) end
+    if UI.hideHud then UI.hideHud() end
+end
+
+local pendingToast = nil
+local function toast(msg) pendingToast = msg; log("%s", msg) end
+
+------------------------------------------------------------------------------
+-- Projection: camera rotation (pitch, yaw, roll) as axes like UE's FRotationMatrix.
+------------------------------------------------------------------------------
+local Cam = {}
+
+function Cam.update(pc)
+    local cm = pc.PlayerCameraManager
+    if not valid(cm) then return false end
+    local loc = cm:GetCameraLocation()
+    local rot = cm:GetCameraRotation()
+    local fov = cm:GetFOVAngle()
+    local vs = wll():GetViewportSize(pc)
+    local scale = wll():GetViewportScale(pc)
+    if not vs or (vs.X or 0) <= 0 then return false end
+    if not scale or scale <= 0 then scale = 1 end
+    local p, y, r = math.rad(rot.Pitch or 0), math.rad(rot.Yaw or 0), math.rad(rot.Roll or 0)
+    local sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
+    Cam.x, Cam.y, Cam.z = loc.X, loc.Y, loc.Z
+    Cam.fx, Cam.fy, Cam.fz = cp * cy, cp * sy, sp
+    Cam.rx, Cam.ry, Cam.rz = sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp
+    Cam.ux, Cam.uy, Cam.uz = -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp
+    Cam.w, Cam.h = vs.X, vs.Y
+    Cam.f = (vs.X * 0.5) / math.tan(math.rad((fov and fov > 1) and fov or 90) * 0.5)
+    Cam.scale = UI.canvasW and vs.X / UI.canvasW or scale
+    Cam.ok = true
+    return true
+end
+
+-- screen x, y (slate units), distance (m); x = nil when off screen
+function Cam.project(x, y, z)
+    local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
+    local depth = dx * Cam.fx + dy * Cam.fy + dz * Cam.fz
+    local dist = vlen(dx, dy, dz) / 100
+    if depth < 10 then return nil, nil, dist end
+    local sx = Cam.w * 0.5 + (dx * Cam.rx + dy * Cam.ry + dz * Cam.rz) * Cam.f / depth
+    local sy = Cam.h * 0.5 - (dx * Cam.ux + dy * Cam.uy + dz * Cam.uz) * Cam.f / depth
+    if sx < -100 or sy < -100 or sx > Cam.w + 100 or sy > Cam.h + 100 then return nil, nil, dist end
+    return sx / Cam.scale, sy / Cam.scale, dist
+end
+
+local function hx(h)
+    local function ch(i)
+        local c = tonumber(h:sub(i, i + 1), 16) / 255
+        return c <= 0.04045 and c / 12.92 or ((c + 0.055) / 1.055) ^ 2.4
+    end
+    return { ch(2), ch(4), ch(6) }
+end
+
+-- work queued by key callbacks for the next game frame
+local queue = {}
+local function onGameThread(fn) queue[#queue + 1] = fn end
+local function withPawn(fn) onGameThread(function() local pc = getPC(); local p = getPawn(pc); if pc and p then fn(pc, p) end end) end
+function UI.dropQueue() queue = {} end
+
+------------------------------------------------------------------------------
+-- ESP. Every class is a source with its own interval. One step per frame: either one
+-- object search (FindAllOf, the expensive call in a world this large, so its cost decides
+-- how often it is repeated) or CFG.ACTORS_PER_FRAME actors of the running source.
+-- Results are kept as numbers and strings; only moving things keep an actor reference.
+------------------------------------------------------------------------------
+for _, o in ipairs(ORES) do o.col = hx(o.col) end
+function UI.row(o, field)                -- RowName of a data table row handle, nil when empty
+    local ok, s = pcall(function() return o[field].RowName:ToString() end)
+    if ok and type(s) == "string" and s ~= "" and s ~= "None" then return s end
+    return nil
+end
+function UI.pretty(n)
+    n = (n or "?"):gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("%s+", " ")
+    return (n:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+function UI.yes(v) return v == true or v == 1 end
+
+-- class check, remembered per class name. A property the class does not have comes back as an
+-- empty object, and one call on that crashes the game, so check before reading optional ones.
+UI.isa = {}
+function UI.isA(a, cn, base)
+    local k = cn .. "|" .. base
+    if UI.isa[k] == nil then
+        local c = lib("/Script/Icarus." .. base)
+        if not valid(c) then return false end
+        local ok, r = pcall(function() return a:IsA(c) end)
+        UI.isa[k] = ok and r == true
+    end
+    return UI.isa[k]
+end
+
+local INS                                -- far ore rocks, below
+local ESP = { list = {}, count = 0, names = {}, nextMerge = 0, nextSearch = 0, tames = {}, mem = {}, oreNames = {} }
+ESP.KINDS = {
+    { id = "creature", label = "Creatures",      setting = "espCreature", range = "liveRange", col = hx("#ff9a5a") },
+    { id = "tame",     label = "Tames / mounts", setting = "espTame",     range = "liveRange", col = hx("#4dff6a") },
+    { id = "player",   label = "Players",        setting = "espPlayers",  range = "poiRange",  col = hx("#58c8ff") },
+    { id = "ore",      label = "Ores",           setting = "espOre",      range = "oreRange",  col = hx("#ffd45a") },
+    { id = "far",      label = "Far ore rocks",  setting = "espFarOre",   range = "farRange",  col = hx("#b89a4a") },
+    { id = "deep",     label = "Deep ore",       setting = "espDeep",     range = "deepRange", col = hx("#e0b060") },
+    { id = "exotic",   label = "Exotics",        setting = "espExotic",   range = "deepRange", col = hx("#d070ff") },
+    { id = "cave",     label = "Caves",          setting = "espCave",     range = "poiRange",  col = hx("#c8b090") },
+    { id = "point",    label = "Geysers / clues",setting = "espPoint",    range = "poiRange",  col = hx("#5dffc0") },
+    { id = "ship",     label = "Ships / graves", setting = "espShip",     range = "poiRange",  col = hx("#ffffff") },
+    { id = "item",     label = "Items",          setting = "espItem",     range = "itemRange", col = hx("#ffe88a") },
+    { id = "corpse",   label = "Corpses",        setting = "espCorpse",   range = "itemRange", col = hx("#a08080") },
+}
+ESP.K = {}
+for _, k in ipairs(ESP.KINDS) do ESP.K[k.id] = k end
+ESP.HUNT = hx("#ff3838")
+
+function ESP.oreOf(name)
+    local n = (name or ""):lower()
+    for _, o in ipairs(ORES) do
+        for _, w in ipairs(o.keys) do if n:find(w, 1, true) then return o end end
+    end
+    return ORES[#ORES]
+end
+function ESP.hidden(a)
+    local ok, h = pcall(function() return a.bHidden end)
+    return ok and UI.yes(h)
+end
+function ESP.memKey(x, y, z) return math.floor(x / 100 + 0.5) .. ":" .. math.floor(y / 100 + 0.5) .. ":" .. math.floor(z / 100 + 0.5) end
+
+function ESP.playerName(a)
+    local n
+    local ps = UI.sub(a, "PlayerState")
+    if ps then pcall(function() n = toStr(ps:GetPlayerName()) end) end
+    return (n and n ~= "") and n or "Prospector"
+end
+function ESP.npcName(a, cn)
+    local n
+    if UI.isA(a, cn, "IcarusNPCGOAPCharacter") then
+        pcall(function() n = toStr(a.EpicCreatureName) end)
+        if n and n:find("%S") then return n end
+        n = UI.row(a, "AISetup")
+    end
+    n = n or UI.row(a, "AISetupRow")
+    if n then return UI.pretty(n) end
+    n = ESP.names[cn]
+    if not n then n = prettyClass(cn):gsub("^NPC ", ""):gsub(" Character", ""); ESP.names[cn] = n end
+    return n
+end
+function ESP.capsule(a, e)
+    local cap = UI.sub(a, "CapsuleComponent")
+    if cap then pcall(function()
+        local r, h = cap:GetScaledCapsuleRadius(), cap:GetScaledCapsuleHalfHeight()
+        if type(r) == "number" and type(h) == "number" then e.rad, e.hh = r, h end
+    end) end
+end
+
+ESP.READ = {}
+function ESP.READ.player(a, e)
+    if e.key == ESP.me then return nil end
+    e.kind, e.name, e.actor = ESP.K.player, ESP.playerName(a), a
+    ESP.capsule(a, e)
+    return e
+end
+function ESP.READ.npc(a, e, cn)
+    local st = UI.sub(a, "ActorState")
+    if st then
+        local alive = tonumber(st.CurrentAliveState)
+        if alive == 1 then return nil end                       -- EAliveState.Dead
+        e.hp, e.max, e.lvl = tonumber(st.Health), tonumber(st.MaxHealth), tonumber(st.Level)
+        if e.hp and e.max and e.max > 0 and e.hp <= 0 then return nil end
+    end
+    local t = ESP.tames[e.key]
+    if t and t.state > 0 then e.kind = ESP.K.tame else e.kind = ESP.K.creature end
+    e.name, e.actor, e.npc = ESP.npcName(a, cn), a, true
+    if t and t.state == 0 and t.prog > 0 then e.note = string.format("taming %.0f%%", t.prog <= 1 and t.prog * 100 or t.prog) end
+    if e.kind == ESP.K.tame and UI.isA(a, cn, "IcarusMountCharacter") then
+        local mn
+        pcall(function() mn = toStr(a.MountName) end)
+        if mn and mn:find("%S") then e.name = mn .. " (" .. e.name .. ")" end
+    end
+    local tg = UI.sub(a, "CurrentTarget")
+    e.hunts = tg ~= nil and addr(tg) == ESP.me
+    ESP.capsule(a, e)
+    return e
+end
+function ESP.READ.voxel(a, e)
+    if ESP.hidden(a) then return nil end                          -- waiting in the game's actor pool
+    local mk = ESP.memKey(e.x, e.y, e.z)
+    local mined = false
+    pcall(function() mined = UI.yes(a.VoxelState.bIsFullyMined) end)
+    local rn = UI.row(a, "VoxelSetupRow") or UI.row(a, "NonDeterministicVoxelSetup")
+    e.kind, e.mk = ESP.K.ore, mk
+    e.name = rn and UI.pretty((rn:gsub("_?[Vv]oxel_?", ""))) or "Ore"
+    if e.name == "" then e.name = "Ore" end
+    e.ore = ESP.oreOf(e.name)
+    if rn and not ESP.oreNames[rn] then ESP.oreNames[rn] = true; log("ore row: %s -> %s", rn, e.ore.label) end
+    local low = (rn or ""):lower()
+    if low:find("exotic", 1, true) or (low:find("meta", 1, true) and not low:find("metal", 1, true)) then e.kind = ESP.K.exotic; e.name = "Exotic rock" end
+    ESP.mem[mk] = { name = e.name, ore = e.ore, mined = mined }
+    if mined then return nil end
+    return e
+end
+function ESP.READ.deposit(a, e, cn)
+    local left = tonumber(a.ResourceRemaining)
+    if UI.yes(a.IsEmptied) then return nil end
+    local ty = UI.row(a, "Type")
+    if cn:find("MetaDeposit") then e.kind, e.name = ESP.K.exotic, "Exotics"
+    else
+        e.kind, e.name = ESP.K.deep, "Deep " .. UI.pretty(ty or "ore")
+        e.ore = ty and ESP.oreOf(ty) or nil
+        if e.ore == ORES[#ORES] then e.ore = nil end
+    end
+    if left and left > 0 then e.note = left .. " left" end
+    return e
+end
+function ESP.READ.item(a, e, cn)
+    if cn:find("Gravestone") or cn:find("_Corpse") then return nil end    -- they have their own source
+    local ctx = tonumber(a.SpawnedContext) or 0
+    if ctx > 1 then return nil end                                 -- 0 none, 1 world; the rest is worn, built or stored
+    if ESP.hidden(a) then return nil end
+    local p
+    pcall(function() p = a:GetAttachParentActor() end)
+    if valid(p) then return nil end
+    local rn
+    pcall(function() rn = a.ItemData.ItemStaticData.RowName:ToString() end)
+    if not rn or rn == "" or rn == "None" then rn = prettyClass(cn) end
+    e.kind, e.name = ESP.K.item, UI.pretty((rn:gsub("^Item_", "")))
+    return e
+end
+function ESP.READ.corpse(a, e, cn)
+    if cn:find("Gravestone") then return nil end
+    local p
+    pcall(function() p = a:GetAttachParentActor() end)
+    if valid(p) then return nil end
+    e.kind, e.name = ESP.K.corpse, UI.pretty(UI.row(a, "AISetupRowHandle") or prettyClass(cn):gsub(" Corpse", "")) .. " corpse"
+    return e
+end
+function ESP.READ.grave(a, e)
+    e.kind, e.name = ESP.K.ship, "Grave"
+    if ESP.myGrave == e.key then e.name, e.always = "YOUR GRAVE", true end
+    return e
+end
+function ESP.READ.ship(a, e)
+    e.kind, e.name = ESP.K.ship, "Dropship"
+    if ESP.myShip == e.key then e.name, e.always = "YOUR DROPSHIP", true end
+    return e
+end
+function ESP.READ.fixed(a, e, cn, src)
+    e.kind, e.name = ESP.K[src.kind], src.name
+    return e
+end
+function ESP.READ.taming(c)                                      -- component, no location
+    local o = UI.sub(c, "OwnerNPC")
+    if o then ESP.J.tames[addr(o)] = { state = tonumber(c.TamedState) or 0, prog = tonumber(c.TamingProgress) or 0 } end
+    return nil
+end
+
+-- every = seconds between two searches of the class; on = settings that need it; range = read further only inside it
+ESP.SRC = {
+    { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn" }, comp = true },
+    { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn" }, range = "liveRange" },
+    { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
+    { cls = "VoxelResource",         every = 4,  read = "voxel",  on = { "espOre", "espFarOre" }, range = "oreRange" },
+    { cls = "ResourceDeposit",       every = 15, read = "deposit",on = { "espDeep", "espExotic" }, range = "deepRange" },
+    { cls = "BP_MetaDeposit_Uranium_C", every = 20, read = "fixed", kind = "exotic", name = "Uranium exotics", on = { "espExotic" }, range = "deepRange" },
+    { cls = "BP_Exotic_Plant_C",     every = 20, read = "fixed", kind = "exotic", name = "Exotic plant", on = { "espExotic" }, range = "deepRange" },
+    { cls = "CaveEntranceBase",      every = 30, read = "fixed", kind = "cave", name = "Cave", on = { "espCave" }, range = "poiRange" },
+    { cls = "InstancedCaveEntrance", every = 30, read = "fixed", kind = "cave", name = "Cave", on = { "espCave" }, range = "poiRange" },
+    { cls = "EnzymeGeyser",          every = 30, read = "fixed", kind = "point", name = "Enzyme geyser", on = { "espPoint" }, range = "poiRange" },
+    { cls = "BP_OilGeyser_C",        every = 30, read = "fixed", kind = "point", name = "Oil geyser", on = { "espPoint" }, range = "poiRange" },
+    { cls = "HuntingClue",           every = 10, read = "fixed", kind = "point", name = "Hunting clue", on = { "espPoint" }, range = "poiRange" },
+    { cls = "GravestoneBase",        every = 10, read = "grave", on = { "espShip" } },
+    { cls = "IcarusRocket",          every = 15, read = "ship",  on = { "espShip" } },
+    { cls = "StaticItem",            every = 5,  read = "item",  on = { "espItem" }, range = "itemRange" },
+    { cls = "SkeletalItem",          every = 5,  read = "item",  on = { "espItem" }, range = "itemRange" },
+    { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
+}
+function ESP.wanted(src)
+    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn") then return true end end
+    return false
+end
+function ESP.restart()                                          -- a setting changed: search again soon
+    for _, s in ipairs(ESP.SRC) do s.next = 0 end
+    ESP.nextMerge = 0
+end
+function ESP.forget()                                           -- world or pawn change: no game calls in here
+    for _, s in ipairs(ESP.SRC) do s.out, s.next, s.n, s.cost = nil, nil, nil, nil end
+    ESP.list, ESP.count, ESP.J, ESP.tames, ESP.nextMerge, ESP.nextSearch, ESP.target = {}, 0, nil, {}, 0, 0, nil
+end
+
+function ESP.step(pc, pawn, now)
+    local J = ESP.J
+    if J then
+        local src = J.src
+        local stop = math.min(#J.all, J.pos + CFG.ACTORS_PER_FRAME)
+        local fn = ESP.READ[src.read]
+        local range = src.range and S[src.range] * 100 * 1.25 or nil
+        for i = J.pos + 1, stop do
+            local a = J.all[i]
+            if valid(a) and not (not src.comp and UI.dying(a)) then
+                if src.comp then pcall(fn, a)
+                else
+                    local x, y, z = actorLoc(a)
+                    if x and (not range or vlen(x - J.x, y - J.y, z - J.z) <= range) then
+                        local ok, e = pcall(fn, a, { x = x, y = y, z = z, key = addr(a) }, className(a), src)
+                        if not ok then logErr("read " .. src.cls, e) elseif e then J.out[#J.out + 1] = e end
+                    end
+                end
+            end
+        end
+        J.pos = stop
+        if stop >= #J.all then
+            src.out = J.out
+            if src.comp then ESP.tames = J.tames end
+            ESP.J = nil
+            if src.first == nil then src.first = true; ESP.nextMerge = 0 end
+        end
+        return
+    end
+    if now >= ESP.nextMerge then ESP.nextMerge = now + CFG.MERGE_SEC; ESP.merge(pawn); return end
+    if now < ESP.nextSearch then return end
+    local best, late
+    for _, s in ipairs(ESP.SRC) do
+        if ESP.wanted(s) then
+            local l = now - (s.next or 0)
+            if l >= 0 and (not late or l > late) then best, late = s, l end
+        elseif s.out then s.out = nil end
+    end
+    if not best then return end
+    local x, y, z = actorLoc(pawn)
+    if not x then return end
+    ESP.me = addr(pawn)
+    local g, r = UI.sub(pc, "AssignedGravestone"), UI.sub(pc, "AssignedDropship")
+    ESP.myGrave, ESP.myShip = g and addr(g) or nil, r and addr(r) or nil
+    local t0 = UI.wall()
+    local all = FindAllOf(best.cls) or {}
+    local cost = UI.wall() - t0
+    best.cost = math.max(best.cost or 0, cost)
+    best.n = #all
+    best.next = now + math.max(best.every, cost * CFG.COST_K)
+    ESP.nextSearch = now + CFG.SEARCH_GAP
+    ESP.J = { src = best, all = all, pos = 0, out = {}, tames = {}, x = x, y = y, z = z }
+end
+function UI.wall() return os.clock() end
+
+function ESP.statLog(now)
+    if now < (ESP.statAt or 0) then return end
+    ESP.statAt = now + 60
+    local parts = {}
+    for _, s in ipairs(ESP.SRC) do
+        if s.n then parts[#parts + 1] = string.format("%s %d/%d %.1fms", s.cls, s.out and #s.out or 0, s.n, (s.cost or 0) * 1000) end
+        s.cost = nil
+    end
+    if #parts > 0 then log("esp scan (shown / found, slowest search): %s", table.concat(parts, " | ")) end
+end
+
+-- list to draw: distance and chip filters over the stored results, nearest first
+function ESP.merge(pawn)
+    local mx, my, mz = actorLoc(pawn)
+    if not mx or not (S.esp or S.cardOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
+    local list, live, npcs = {}, {}, {}
+    for _, s in ipairs(ESP.SRC) do
+        for _, e in ipairs(s.out or {}) do
+            e.d = vlen(e.x - mx, e.y - my, e.z - mz)
+            if e.mk then live[e.mk] = true end
+            if e.npc and e.d <= S.liveRange * 100 then npcs[#npcs + 1] = e end
+            if S.esp and S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
+               and not (e.ore and (e.kind.id == "ore" or e.kind.id == "deep") and not S["ore_" .. e.ore.id]) then
+                e.col = e.hunts and ESP.HUNT or (e.ore and e.ore.col) or e.kind.col
+                list[#list + 1] = e
+            end
+        end
+    end
+    ESP.npcs = npcs
+    if S.esp and S.espFarOre then INS.collect(mx, my, mz, S.farRange * 100, live, list) end
+    table.sort(list, function(p, q)
+        local a, b = p.kind.id == "player" or p.always or false, q.kind.id == "player" or q.always or false
+        if a ~= b then return a end
+        return p.d < q.d
+    end)
+    local out, ores, others = {}, 0, 0
+    for _, e in ipairs(list) do
+        if #out >= CFG.ESP_POOL then break end
+        if e.kind.id == "ore" or e.kind.id == "far" then
+            if ores < S.oreMax then ores = ores + 1; out[#out + 1] = e end
+        elseif others < S.espMax then others = others + 1; out[#out + 1] = e end
+    end
+    ESP.list, ESP.count = out, #out
+end
+
+------------------------------------------------------------------------------
+-- Far ore rocks. The game keeps distant rocks as foliage instances (FLODFISMComponent) and
+-- swaps in a VoxelResource actor near you. AFLOD.Descriptions says which foliage types turn
+-- into voxel actors; the ore type is only known once the actor was there, so it is
+-- remembered per position (ESP.mem) and used for the label afterwards.
+------------------------------------------------------------------------------
+INS = { comps = {}, byAddr = {}, all = {}, pos = 1, rebuildAt = 0, types = {}, typesRead = false }
+local function lastSeg(p)
+    p = tostring(p or "")
+    return (p:match("([^/%.]+)$") or p):lower()
+end
+local function toList(arr)
+    local list = {}
+    if type(arr) == "table" and not arr.ForEach then
+        for _, v in ipairs(arr) do list[#list + 1] = unwrap(v) end
+    elseif arr ~= nil then
+        pcall(function() arr:ForEach(function(_, v) list[#list + 1] = unwrap(v) end) end)
+    end
+    return list
+end
+function INS.soft(sp)                    -- path of a soft pointer: UE4SS hands over userdata, the engine converts it
+    local s
+    pcall(function() s = toStr(ksl():Conv_SoftObjectReferenceToString(sp)) end)
+    if s == "" or s == "None" then s = nil end
+    return s
+end
+function INS.forget()
+    INS.comps, INS.byAddr, INS.all, INS.pos, INS.rd, INS.found, INS.rebuildAt = {}, {}, {}, 1, nil, nil, 0
+    INS.types, INS.typesRead, INS.typeTry, INS.ref = {}, false, 0, 0
+end
+function INS.readTypes(pc)
+    local gs = UI.gameState(pc)
+    local fl = UI.sub(gs, "FLOD")
+    if not fl then return end
+    local n, hits, names = 0, 0, {}
+    for _, d in ipairs(toList(fl.Descriptions)) do
+        n = n + 1
+        local voxel = false
+        pcall(function()
+            for _, lv in ipairs(toList(d.Levels)) do
+                local c = lv.ActorReplacementClass
+                if valid(c) and c:GetFName():ToString():lower():find("voxel", 1, true) then voxel = true end
+            end
+        end)
+        if voxel then
+            local ft
+            pcall(function() ft = INS.soft(d.FoliageType) end)
+            if ft then INS.types[lastSeg(ft)] = true; hits = hits + 1; names[#names + 1] = lastSeg(ft) end
+        end
+    end
+    INS.typesRead = n > 0
+    if n > 0 then
+        table.sort(names)
+        log("far ores: %d foliage descriptions, %d turn into voxel ores: %s", n, hits, table.concat(names, ", "))
+    end
+end
+function INS.isOre(c)
+    local ft = UI.sub(c, "CachedFoliageType")
+    if ft then
+        local ok, n = pcall(function() return ft:GetFName():ToString() end)
+        if ok and INS.types[lastSeg(n)] then return true, n end
+    end
+    local m = UI.sub(c, "StaticMesh")
+    if m then
+        local ok, n = pcall(function() return m:GetFName():ToString() end)
+        if ok and n:lower():find("voxel", 1, true) then return true, n end
+        return false, ok and n or nil
+    end
+    return false
+end
+function INS.instancePos(c, idx)
+    local out = {}
+    pcall(function() c:GetInstanceTransform(idx, out, true) end)
+    local t = out.Translation and out or unwrap(out[1])
+    local tr = t and t.Translation
+    if tr and tr.X then return tr.X, tr.Y, tr.Z end
+    return nil
+end
+function INS.count(c)
+    local n = 0
+    pcall(function() n = tonumber(unwrap(c:GetInstanceCount())) or 0 end)
+    if n > 0 then return n end
+    pcall(function() n = tonumber(c.PerInstanceSMData:GetArrayNum()) or 0 end)
+    return n
+end
+-- one small piece of work per frame
+function INS.tick(pc, now)
+    if not (S.esp and S.espFarOre) then return end
+    if not INS.typesRead and now >= (INS.typeTry or 0) then INS.typeTry = now + 20; pcall(INS.readTypes, pc); return end
+    if now >= INS.rebuildAt and INS.pos > #INS.all and not ESP.J and now >= ESP.nextSearch then
+        local t0 = UI.wall()
+        INS.all, INS.pos, INS.found, INS.seen, INS.rd = FindAllOf("FLODFISMComponent") or {}, 1, {}, {}, nil
+        local cost = UI.wall() - t0
+        INS.rebuildAt = now + math.max(#INS.all == 0 and 10 or CFG.REBUILD_SEC, cost * CFG.COST_K)
+        ESP.nextSearch = now + CFG.SEARCH_GAP
+        INS.cost = cost
+        return
+    end
+    if INS.found then
+        local stop = math.min(#INS.all, INS.pos + CFG.COMPS_PER_FRAME - 1)
+        for i = INS.pos, stop do
+            local c = INS.all[i]
+            if valid(c) then
+                local ore, n = INS.isOre(c)
+                if ore then
+                    local k = addr(c)
+                    local old = INS.byAddr[k]
+                    if old then old.c = c end
+                    INS.found[#INS.found + 1] = old or { c = c, key = k }
+                elseif n and not INS.logged then INS.seen[n] = true end
+            end
+        end
+        INS.pos = stop + 1
+        if INS.pos > #INS.all then
+            INS.comps, INS.byAddr = INS.found, {}
+            for _, e in ipairs(INS.comps) do INS.byAddr[e.key] = e end
+            log("far ores: %d foliage components, %d with ore rocks, search %.1f ms", #INS.all, #INS.comps, (INS.cost or 0) * 1000)
+            if #INS.comps == 0 and #INS.all > 0 and not INS.logged then
+                INS.logged = true
+                local ms = {}
+                for m in pairs(INS.seen) do ms[#ms + 1] = m end
+                table.sort(ms)
+                log("far ores: no ore meshes recognised; meshes: %s", table.concat(ms, ", ", 1, math.min(#ms, 120)))
+            end
+            INS.all, INS.pos, INS.found, INS.seen = {}, 1, nil, nil
+        end
+        return
+    end
+    INS.readStep()
+end
+function INS.readStep()
+    local n = #INS.comps
+    if n == 0 then return end
+    local R = INS.rd
+    if not R then
+        local e
+        for _, c in ipairs(INS.comps) do if not c.pts then e = c; break end end
+        local fresh = e ~= nil
+        if not e then INS.ref = (INS.ref or 0) % n + 1; e = INS.comps[INS.ref] end
+        if not valid(e.c) then e.pts = {}; e.br = nil; return end
+        R = { e = e, idx = 0, cnt = math.min(INS.count(e.c), CFG.INST_MAX), pts = {}, fresh = fresh }
+        INS.rd = R
+    end
+    if not valid(R.e.c) then INS.rd = nil; R.e.pts = R.e.pts or {}; return end
+    local stop = math.min(R.cnt, R.idx + (R.fresh and CFG.INST_PER_FRAME or CFG.INST_REFRESH))
+    for i = R.idx, stop - 1 do
+        local x, y, z = INS.instancePos(R.e.c, i)
+        if x then local p = R.pts; p[#p + 1], p[#p + 2], p[#p + 3] = x, y, z end
+    end
+    R.idx = stop
+    if R.idx >= R.cnt then
+        R.e.pts, INS.rd = R.pts, nil
+        INS.bound(R.e)
+        if not INS.first and #R.pts > 0 then INS.first = true; log("far ores: first component has %d instances, first at %.0f %.0f %.0f", R.cnt, R.pts[1], R.pts[2], R.pts[3]) end
+    end
+end
+function INS.bound(e)
+    local p, n = e.pts, #e.pts / 3
+    if n == 0 then e.br = nil; return end
+    local sx, sy, sz, r = 0, 0, 0, 0
+    for i = 1, #p, 3 do sx, sy, sz = sx + p[i], sy + p[i + 1], sz + p[i + 2] end
+    sx, sy, sz = sx / n, sy / n, sz / n
+    for i = 1, #p, 3 do r = math.max(r, vlen(p[i] - sx, p[i + 1] - sy, p[i + 2] - sz)) end
+    e.bx, e.by, e.bz, e.br = sx, sy, sz, r
+end
+-- pure Lua: cached positions in range; the ones that are an actor right now or were mined are left out
+function INS.collect(mx, my, mz, range, live, list)
+    local r2 = range * range
+    for _, e in ipairs(INS.comps) do
+        local p = e.pts
+        if p and e.br and vlen(e.bx - mx, e.by - my, e.bz - mz) - e.br <= range then
+            for i = 1, #p, 3 do
+                local dx, dy, dz = p[i] - mx, p[i + 1] - my, p[i + 2] - mz
+                local d2 = dx * dx + dy * dy + dz * dz
+                if d2 <= r2 then
+                    local mk = ESP.memKey(p[i], p[i + 1], p[i + 2])
+                    local m = ESP.mem[mk]
+                    if not live[mk] and not (m and (m.mined or not S["ore_" .. m.ore.id])) then
+                        list[#list + 1] = { kind = ESP.K.far, x = p[i], y = p[i + 1], z = p[i + 2], d = math.sqrt(d2),
+                                            name = m and m.name or "Ore rock", col = m and m.ore.col or ESP.K.far.col }
+                    end
+                end
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- 3D boxes and tracer lines: thin Image widgets rotated with SetRenderTransformAngle
+-- (the G2 zone-line method).
+------------------------------------------------------------------------------
+UI.lines, ESP.ln = {}, 0
+function ESP.line(x1, y1, x2, y2, col, thick)
+    ESP.ln = ESP.ln + 1
+    local l = UI.lines[ESP.ln]
+    if not l then l = ESP.newLine(); UI.lines[ESP.ln] = l end
+    ESP.setLine(l, x1, y1, x2, y2, col, thick)
+end
+function ESP.newLine()
+    local img, slot = newImage("Line", Z.dot)
+    styleBrush(img)
+    pcall(function() slot:SetAlignment({ X = 0.5, Y = 0.5 }) end)
+    return { widget = img, img = img, slot = slot, shown = false }
+end
+function ESP.setLine(l, x1, y1, x2, y2, col, thick)
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3]
+    if l.ckey ~= ck then l.img:SetColorAndOpacity({ R = col[1], G = col[2], B = col[3], A = 0.9 }); l.ckey = ck end
+    local dx, dy = x2 - x1, y2 - y1
+    local cx, cy, len = (x1 + x2) * 0.5, (y1 + y2) * 0.5, math.sqrt(dx * dx + dy * dy) + thick * 0.5
+    if l.x == nil or math.abs(l.x - cx) > 1 or math.abs(l.y - cy) > 1 then l.slot:SetPosition({ X = cx, Y = cy }); l.x, l.y = cx, cy end
+    if l.w == nil or math.abs(l.w - len) > 1 then l.slot:SetSize({ X = len, Y = thick }); l.w, l.h = len, thick end
+    local ang = math.deg(math.atan(dy, dx))
+    if l.ang == nil or math.abs(l.ang - ang) > 0.5 then pcall(function() l.img:SetRenderTransformAngle(ang) end); l.ang = ang end
+    showEl(l)
+end
+
+ESP.EDGES = { { 1, 2 }, { 2, 4 }, { 4, 3 }, { 3, 1 }, { 5, 6 }, { 6, 8 }, { 8, 7 }, { 7, 5 }, { 1, 5 }, { 2, 6 }, { 3, 7 }, { 4, 8 } }
+-- b = { ux.., ax.., bx.., hu, ha, hb } around centre (x, y, z); returns false when a corner is behind the camera
+function ESP.box3d(x, y, z, b, col)
+    local pts = {}
+    local i = 0
+    for su = -1, 1, 2 do
+        for sb = -1, 1, 2 do
+            for sa = -1, 1, 2 do
+                i = i + 1
+                local px = x + b.ux * su * b.hu + b.ax * sa * b.ha + b.bx * sb * b.hb
+                local py = y + b.uy * su * b.hu + b.ay * sa * b.ha + b.by * sb * b.hb
+                local pz = z + b.uz * su * b.hu + b.az * sa * b.ha + b.bz * sb * b.hb
+                local sx, sy = Cam.project(px, py, pz)
+                if not sx then return false end
+                pts[i] = { sx, sy }
+            end
+        end
+    end
+    for _, e in ipairs(ESP.EDGES) do
+        local p, q = pts[e[1]], pts[e[2]]
+        ESP.line(p[1], p[2], q[1], q[2], col, 1.5)
+    end
+    return true
+end
+
+function ESP.boxFor(hu, ha, hb)
+    return { ux = 0, uy = 0, uz = 1, ax = 1, ay = 0, az = 0, bx = 0, by = 1, bz = 0, hu = hu, ha = ha, hb = hb }
+end
+function ESP.label(e, dist)
+    local t = e.name
+    if e.npc and S.espLevel and e.lvl and e.lvl > 0 then t = t .. "  Lv " .. e.lvl end
+    if e.npc and S.espHealth and e.hp and e.max and e.max > 0 then t = t .. string.format("  %d%%", math.floor(e.hp / e.max * 100 + 0.5)) end
+    if e.note then t = t .. "  " .. e.note end
+    if S.espDist then t = t .. string.format("  %dm", math.floor(dist + 0.5)) end
+    return t
+end
+function ESP.draw(now)
+    local used = 0
+    local boxFrame = S.boxFps == 0 or now >= (ESP.nextBox or 0)
+    if boxFrame then ESP.nextBox = now + (S.boxFps > 0 and 1 / S.boxFps or 0) - 0.0005; ESP.ln = 0 end
+    if S.esp and Cam.ok then
+        for _, e in ipairs(ESP.list) do
+            if used >= CFG.ESP_POOL then break end
+            local ok = true
+            if e.actor then
+                if valid(e.actor) and not UI.dying(e.actor) then
+                    local ax, ay, az = actorLoc(e.actor)
+                    if ax then e.x, e.y, e.z = ax, ay, az end
+                else ok, e.actor, e.gone = false, nil, true end
+            elseif e.gone then ok = false end
+            if ok then
+                local x, y, z = e.x, e.y, e.z
+                local sx, sy, dist = Cam.project(x, y, z)
+                if sx then
+                    used = used + 1
+                    local ly = sy - (e.ldy or 6)
+                    local boxed = e.hh and dist <= S.boxRange and ((e.npc and S.npcBox) or (e.kind.id == "player" and S.plrBox))
+                    if boxed and boxFrame and ESP.box3d(x, y, z, ESP.boxFor(e.hh, e.rad, e.rad), e.col) then
+                        local tx, ty = Cam.project(x, y, z + e.hh)
+                        if tx then ly = math.min(sy - 6, ty - 4); e.ldy = sy - ly end
+                    elseif not boxed then e.ldy = nil; ly = sy - 6 end
+                    if boxFrame and S.plrLine and e.kind.id == "player" then
+                        ESP.line(Cam.w / Cam.scale * 0.5, Cam.h / Cam.scale - 2, sx, sy, e.col, 1.5)
+                    end
+                    setLabel(UI.labels[used], ESP.label(e, dist), e.col, sx, ly)
+                    if S.espDots and not boxed then setDot(UI.dots[used], sx, sy, 6, e.col) else hideEl(UI.dots[used]) end
+                end
+            end
+        end
+    end
+    for i = used + 1, #UI.labels do hideEl(UI.labels[i]); hideEl(UI.dots[i]) end
+    if boxFrame then for i = ESP.ln + 1, #UI.lines do hideEl(UI.lines[i]) end end
+end
+
+local BIND = { on = {}, down = {} }
+local function isBound(id) local k = S["key_" .. id]; return k ~= nil and k ~= "" end
+local function val(id)       -- numeric boost with a key: neutral while its key is off
+    local f = BINDABLE_BY_ID[id]
+    if f and f.kind == "num" and isBound(id) and not BIND.on[id] then return f.neutral end
+    return S[id]
+end
+
+------------------------------------------------------------------------------
+-- Player. Survival values are refilled with the game's own setters, movement values are
+-- multiplied; both only where this game is the authority (solo / host). Reach is local.
+------------------------------------------------------------------------------
+local PM = { nextTick = 0, f = {}, note = "" }
+UI.gs = nil
+function UI.gameState(pc)
+    if valid(UI.gs) then return UI.gs end
+    UI.gs = nil
+    local lb = lib("/Script/Engine.Default__GameplayStatics")
+    pcall(function() local g = lb:GetGameState(pc); if valid(g) then UI.gs = g end end)
+    return UI.gs
+end
+function PM.shared(k, v)
+    if v ~= nil then pcall(function() ModRef:SetSharedVariable("ICT_" .. k, v) end); return end
+    local ok, r = pcall(function() return ModRef:GetSharedVariable("ICT_" .. k) end)
+    return ok and type(r) == "number" and r or nil
+end
+-- obj[field] = the game's value x mult. The game rewrites some of these itself (stats, buffs,
+-- weight), so a value we did not write is the new base. Base and last written value are also
+-- kept in UE4SS shared variables: they survive a restart of the mod while the game runs.
+function PM.mul(id, obj, field, mult)
+    local st = PM.f[id]
+    if mult == 1 and not st then return end
+    local ok, cur = pcall(function() return obj[field] end)
+    if not ok or type(cur) ~= "number" then return end
+    if not st or st.obj ~= addr(obj) then
+        st = { obj = addr(obj), base = cur }
+        local w, b = PM.shared("w_" .. id), PM.shared("b_" .. id)
+        if w and b and math.abs(w - cur) < 0.01 then st.base = b end
+        PM.f[id] = st
+        log("%s: base %.2f", id, st.base)
+    elseif math.abs(cur - st.wrote) > math.max(0.01, math.abs(st.wrote) * 0.001) then st.base = cur end
+    local want = st.base * mult
+    if math.abs(cur - want) > 0.01 then pcall(function() obj[field] = want end) end
+    st.wrote = want
+    PM.shared("w_" .. id, want); PM.shared("b_" .. id, st.base)
+    if mult == 1 then PM.f[id] = nil end
+end
+PM.STATS = {
+    { k = "keepHealth",  cur = "Health",      max = "GetMaxHealth",  set = "SetHealth" },
+    { k = "keepStamina", cur = "Stamina",     max = "GetMaxStamina", set = "SetStamina" },
+    { k = "keepOxygen",  cur = "OxygenLevel", max = "GetMaxOxygen",  set = "SetOxygen" },
+    { k = "keepFood",    cur = "FoodLevel",   max = "GetMaxFood",    set = "SetFood" },
+    { k = "keepWater",   cur = "WaterLevel",  max = "GetMaxWater",   set = "SetWater" },
+}
+function PM.refill(pawn)
+    local st = UI.sub(pawn, "ActorState")
+    if not st or tonumber(st.CurrentAliveState) == 1 then return end
+    for _, d in ipairs(PM.STATS) do
+        if S[d.k] then
+            local cur, max = tonumber(st[d.cur]), nil
+            pcall(function() max = tonumber(st[d.max](st)) end)
+            if cur and max and max > 0 and cur < max then
+                local ok, err = pcall(function() st[d.set](st, math.floor(max)) end)
+                logOnce("refill" .. d.k, "%s: %d of %d, refill %s", d.set, cur, max, ok and "sent" or ("failed: " .. tostring(err)))
+            end
+        end
+    end
+end
+function PM.tick(pawn, now, auth)
+    if now < PM.nextTick then return end
+    PM.nextTick = now + 0.2
+    local mv = UI.sub(pawn, "CharacterMovement")
+    if mv then
+        local sp = auth and val("speed") or 1
+        PM.mul("walk", mv, "MaxWalkSpeed", sp)
+        PM.mul("crouch", mv, "MaxWalkSpeedCrouched", sp)
+        PM.mul("swim", mv, "MaxSwimSpeed", sp)
+        PM.mul("jump", mv, "JumpZVelocity", auth and val("jump") or 1)
+        PM.mul("gravity", mv, "GravityScale", auth and S.gravity or 1)
+    end
+    PM.mul("time", pawn, "CustomTimeDilation", auth and val("timeScale") or 1)
+    PM.mul("reach", pawn, "InteractionTraceDistance", val("reach"))
+    if auth then PM.refill(pawn) end
+end
+-- everything back to the game's values (reload, pawn swap)
+function PM.restore(pawn)
+    if not valid(pawn) then return end
+    local mv = UI.sub(pawn, "CharacterMovement")
+    if mv then
+        for id, f in pairs({ walk = "MaxWalkSpeed", crouch = "MaxWalkSpeedCrouched", swim = "MaxSwimSpeed", jump = "JumpZVelocity", gravity = "GravityScale" }) do PM.mul(id, mv, f, 1) end
+    end
+    PM.mul("time", pawn, "CustomTimeDilation", 1)
+    PM.mul("reach", pawn, "InteractionTraceDistance", 1)
+end
+function PM.speedNow(pawn)
+    local v
+    pcall(function() local a = pawn:GetVelocity(); v = vlen(a.X, a.Y, 0) / 100 end)
+    return v or 0
+end
+-- the game's own sort request (the button in the inventory), so it works for clients too
+PM.SORTS = { [0] = "type", [1] = "weight", [2] = "amount", [3] = "name" }
+function PM.sort(pc, pawn)
+    local px, inv = UI.sub(pc, "BP_NetworkProxyComponent"), UI.sub(pawn, "BackpackInventory")
+    if not (px and inv) then toast("Sort: backpack not found"); return end
+    local ok, err = pcall(function() px:Proxy_SortInventory(inv, S.sortBy) end)
+    log("sort: request %s", ok and "sent" or tostring(err))
+    toast(ok and ("Backpack sorted by " .. PM.SORTS[S.sortBy]) or "Sort failed")
+end
+
+------------------------------------------------------------------------------
+-- World: FOV, light, fog, screen effects, time of day
+------------------------------------------------------------------------------
+local VIS = { fovAt = 0, at = 0, off_ = {} }
+function VIS.spawn(pc, path, loc)
+    local tf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = loc or { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local a = gs:BeginDeferredActorSpawnFromClass(pc, StaticFindObject(path), tf, 1, nil)      -- UE 4.27: 5 and 2 parameters
+    if not valid(a) then error("could not spawn " .. path) end
+    gs:FinishSpawningActor(a, tf)
+    return a
+end
+-- the lock is released while you aim, so scopes and aiming still zoom
+function VIS.fovTick(pc, pawn, now)
+    local aim = false
+    pcall(function() aim = UI.yes(pawn.bIsAiming) end)
+    local want = (S.fov > 0 and (not aim or S.freecam)) and S.fov or 0
+    if want == (VIS.fovSet or 0) and now < VIS.fovAt then return end
+    VIS.fovAt = now + 0.5
+    if want > 0 or VIS.fovSet then pcall(function() pc:FOV(want) end) end
+    VIS.fovSet = want > 0 and want or nil
+end
+function VIS.lightTick(pc)
+    if not S.fullbright then
+        if VIS.ppv or VIS.light then VIS.lightOff() end
+        return
+    end
+    if not valid(VIS.ppv) then
+        local ok, a = pcall(VIS.spawn, pc, "/Script/Engine.PostProcessVolume")
+        if not ok then logErr("fullbright", a); S.fullbright = false; toast("Fullbright failed"); return end
+        VIS.ppv, VIS.bias = a, nil
+        pcall(function() a.bUnbound = true; a.Priority = 10000; a.BlendWeight = 1 end)
+        log("fullbright: post process volume spawned")
+    end
+    if VIS.bias ~= S.fbBias then
+        pcall(function()
+            local st = VIS.ppv.Settings
+            st.bOverride_AutoExposureBias, st.AutoExposureBias = true, S.fbBias
+        end)
+        VIS.bias = S.fbBias
+    end
+    if S.fbLight then
+        if not valid(VIS.light) then
+            local ok, a = pcall(VIS.spawn, pc, "/Script/Engine.PointLight")
+            if not ok then logErr("fullbright light", a); S.fbLight = false; return end
+            VIS.light, VIS.lightKey = a, nil
+            local lc = UI.sub(a, "PointLightComponent")
+            if lc then pcall(function() lc:SetMobility(2) end); pcall(function() lc:SetCastShadows(false) end) end
+        end
+        local lc = UI.sub(VIS.light, "PointLightComponent")
+        if lc then
+            local key = S.fbPower .. "|" .. S.fbRadius
+            if VIS.lightKey ~= key then
+                pcall(function() lc:SetIntensity(S.fbPower * 100) end)          -- 50 = 5000, Unreal's default lamp
+                pcall(function() lc:SetAttenuationRadius(S.fbRadius * 100) end)
+                VIS.lightKey = key
+            end
+            if Cam.x then pcall(function() VIS.light:K2_SetActorLocation({ X = Cam.x, Y = Cam.y, Z = Cam.z }, false, {}, true) end) end
+        end
+    elseif VIS.light then
+        pcall(function() if valid(VIS.light) then VIS.light:K2_DestroyActor() end end)
+        VIS.light = nil
+    end
+end
+function VIS.lightOff()
+    pcall(function() if valid(VIS.ppv) then VIS.ppv:K2_DestroyActor() end end)
+    pcall(function() if valid(VIS.light) then VIS.light:K2_DestroyActor() end end)
+    VIS.ppv, VIS.light, VIS.bias, VIS.lightKey = nil, nil, nil, nil
+end
+-- switch components of the game's sky off, remember which ones, switch exactly those on again
+function VIS.comp(on, id, owner, field, pp)
+    local o = VIS.off_[id]
+    if not on and not o then return end
+    local c = UI.sub(owner, field)
+    if not c then return end
+    if on then
+        local ok, vis = pcall(function() if pp then return c.bEnabled end; return c.bVisible end)
+        if ok and UI.yes(vis) then
+            if pp then pcall(function() c.bEnabled = false end) else pcall(function() c:SetVisibility(false, false) end) end
+            VIS.off_[id] = true
+        end
+    else
+        if pp then pcall(function() c.bEnabled = true end) else pcall(function() c:SetVisibility(true, false) end) end
+        VIS.off_[id] = nil
+    end
+end
+VIS.FX = { "PostProcess_Cold", "PostProcess_Heat", "PostProcess_DamageIndicator", "PostProcess_Water", "PostProcess_OutOfWater", "PostProcess_Lensflare" }
+function VIS.skyTick(pawn, now, off)
+    if now < VIS.at and not off then return end
+    VIS.at = now + 1
+    if not (S.noFog or S.noClouds or S.noScreenFx or next(VIS.off_)) then return end
+    if not valid(VIS.sky) and now >= (VIS.skyTry or 0) then
+        VIS.skyTry = now + 20
+        VIS.sky = FindFirstOf("BP_AtmosphereController_C")
+        if not valid(VIS.sky) then VIS.sky = nil; logOnce("sky", "world: BP_AtmosphereController_C not found") end
+    end
+    if valid(VIS.sky) then
+        VIS.comp(S.noFog and not off, "fog", VIS.sky, "ExponentialHeightFog")
+        VIS.comp(S.noClouds and not off, "clouds", VIS.sky, "VolumetricCloud")
+        VIS.comp(S.noFog and not off, "sand", VIS.sky, "PostProcess_SandStorm", true)
+    end
+    for _, f in ipairs(VIS.FX) do VIS.comp(S.noScreenFx and not off, f, pawn, f, true) end
+end
+function VIS.tod(pc)
+    if valid(VIS.ts) then return VIS.ts end
+    VIS.ts = nil
+    pcall(function()
+        local t = lib("/Script/Engine.Default__SubsystemBlueprintLibrary"):GetWorldSubsystem(pc, lib("/Script/Icarus.TimeOfDaySubsystem"))
+        if valid(t) then VIS.ts = t end
+    end)
+    if not VIS.ts then logOnce("tod", "world: time subsystem not found") end
+    return VIS.ts
+end
+function VIS.setHour(h)
+    onGameThread(function()
+        local pc = getPC()
+        local pawn = getPawn(pc)
+        if not hasAuth(pawn) then toast("Time of day: host / solo only"); return end
+        local t = VIS.tod(pc)
+        local ok, err = pcall(function() t:SetTimeOfDayHour(h) end)
+        toast(ok and string.format("Time set to %02d:00", h) or "Time of day failed")
+        if not ok then logErr("time of day", err) end
+    end)
+end
+function VIS.timeTick(pc, now, auth)
+    local want = auth and S.todScale or 1
+    if want == 1 and not VIS.todBase then return end
+    if VIS.todSet == want and now < (VIS.todAt or 0) then return end
+    VIS.todAt = now + 5
+    local t = VIS.tod(pc)
+    if not t then return end
+    if not VIS.todBase then
+        local ok, v = pcall(function() return t.TimeScale end)
+        VIS.todBase = ok and tonumber(v) or 1
+        local w, b = PM.shared("w_tod"), PM.shared("b_tod")
+        if w and b and math.abs(w - VIS.todBase) < 0.001 then VIS.todBase = b end
+        log("time of day: game time scale %.3f", VIS.todBase)
+    end
+    pcall(function() t:SetTimeScale(VIS.todBase * want) end)
+    PM.shared("w_tod", VIS.todBase * want); PM.shared("b_tod", VIS.todBase)
+    VIS.todSet = want
+    if want == 1 then VIS.todBase, VIS.todSet = nil, nil end
+end
+function VIS.tick(pc, pawn, now, auth)
+    VIS.fovTick(pc, pawn, now)
+    VIS.lightTick(pc)
+    VIS.skyTick(pawn, now)
+    VIS.timeTick(pc, now, auth)
+end
+function VIS.restore(pc, pawn)
+    VIS.lightOff()
+    if VIS.fovSet then pcall(function() pc:FOV(0) end); VIS.fovSet = nil end
+    VIS.skyTick(pawn, os.clock(), true)
+    if VIS.todBase then VIS.timeTick(pc, os.clock() + 100, false) end
+end
+function VIS.forget()                    -- world change: no game calls
+    VIS.ppv, VIS.light, VIS.bias, VIS.lightKey, VIS.sky, VIS.skyTry, VIS.ts, VIS.fovSet, VIS.todBase, VIS.todSet = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+    VIS.off_, UI.gs = {}, nil
+end
+
+------------------------------------------------------------------------------
+-- Teleport (host / solo) and freecam
+------------------------------------------------------------------------------
+local FC = { cam = nil, loc = nil, back = nil, tpReq = false, backReq = false }
+
+function FC.keyDown(pc, fkey)
+    local ok, d = pcall(function() return pc:IsInputKeyDown({ KeyName = FName(fkey) }) end)
+    return ok and d == true
+end
+
+function FC.here(pawn)
+    local x, y, z = actorLoc(pawn)
+    if not x then return nil end
+    return { X = x, Y = y, Z = z }
+end
+
+function FC.move(pawn, dest)
+    local ok = false
+    pcall(function() ok = pawn:K2_SetActorLocation(dest, false, {}, true) ~= false end)
+    if not ok then
+        pcall(function() ok = pawn:K2_TeleportTo(dest, pawn:K2_GetActorRotation()) == true end)
+    end
+    local mv = UI.sub(pawn, "CharacterMovement")
+    if mv then pcall(function() mv:StopMovementImmediately() end) end
+    return ok
+end
+
+function FC.teleportTo(pawn, dest, label)
+    if not hasAuth(pawn) then toast("Teleport: host / solo only"); return false end
+    local from = FC.here(pawn)
+    if FC.move(pawn, dest) then
+        FC.back = from
+        toast("Teleported" .. (label and (" to " .. label) or ""))
+        return true
+    end
+    toast("Teleport failed")
+    return false
+end
+
+function FC.goBack(pawn)
+    if not FC.back then toast("Nowhere to go back to yet"); return end
+    local b = FC.back
+    FC.teleportTo(pawn, b, "previous spot")
+end
+
+-- trace down from the freecam, land a little above the hit
+function FC.teleport(pc, pawn)
+    if not (FC.cam and FC.loc) then toast("Teleport: turn freecam on first"); return end
+    local l = FC.loc
+    local dest = { X = l.X, Y = l.Y, Z = l.Z }
+    local out = {}
+    local okT, hitR = pcall(function()
+        return ksl():LineTraceSingle(pawn, l, { X = l.X, Y = l.Y, Z = l.Z - 50000 }, 0, false, {}, 0, out, true,
+            { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
+    end)
+    if okT and hitR then
+        pcall(function()
+            local h = out.ImpactPoint and out or unwrap(out[1]) or out
+            local p = h.ImpactPoint or h.Location
+            if p and p.X then dest = { X = p.X, Y = p.Y, Z = p.Z + 150 } end
+        end)
+    end
+    S.freecam = false
+    FC.teleportTo(pawn, dest, "freecam")
+end
+
+-- Freecam orientation: our own basis (forward f, right r, up u), turned by the MouseX / MouseY
+-- axis keys, because look input is off while flying. Yaw turns around the world's up.
+local function axesOf(rot)
+    local p, y, r = math.rad(rot.Pitch or 0), math.rad(rot.Yaw or 0), math.rad(rot.Roll or 0)
+    local sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
+    return { cp * cy, cp * sy, sp },
+           { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp },
+           { -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp }
+end
+local function cross(a, b) return { a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1] } end
+local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+local function norm(a) local l = vlen(a[1], a[2], a[3]); if l < 1e-9 then return a end return { a[1] / l, a[2] / l, a[3] / l } end
+local function spin(v, k, ang)       -- Rodrigues: rotate v around unit axis k
+    local c, s = math.cos(ang), math.sin(ang)
+    local kv, kd = cross(k, v), dot(k, v) * (1 - c)
+    return { v[1] * c + kv[1] * s + k[1] * kd, v[2] * c + kv[2] * s + k[2] * kd, v[3] * c + kv[3] * s + k[3] * kd }
+end
+-- basis -> FRotator (inverse of axesOf)
+function FC.rotOf(f, u)
+    local pitch = math.deg(math.atan(f[3], math.sqrt(f[1] * f[1] + f[2] * f[2])))
+    local yaw = math.deg(math.atan(f[2], f[1]))
+    local p, y = math.rad(pitch), math.rad(yaw)
+    local up0 = { -math.sin(p) * math.cos(y), -math.sin(p) * math.sin(y), math.cos(p) }
+    local right0 = { -math.sin(y), math.cos(y), 0 }
+    local roll = math.deg(math.atan(dot(u, right0), dot(u, up0)))
+    return { Pitch = pitch, Yaw = yaw, Roll = roll }
+end
+FC.axesOf = axesOf
+
+function FC.look(pc)
+    local dx, dy = 0, 0
+    local okX, x = pcall(function() return pc:GetInputAnalogKeyState({ KeyName = FName("MouseX") }) end)
+    local okY, y = pcall(function() return pc:GetInputAnalogKeyState({ KeyName = FName("MouseY") }) end)
+    if okX and type(x) == "number" then dx = x end
+    if okY and type(y) == "number" then dy = y end
+    if (dx ~= 0 or dy ~= 0) and not FC.lookLogged then FC.lookLogged = true; log("freecam look: MouseX %.3f MouseY %.3f", dx, dy) end
+    if not (okX and okY) then logOnce("fclook", "freecam: GetInputAnalogKeyState failed (%s), arrow keys only", tostring(x)) end
+    local k = 1.5                      -- arrow keys: degrees per frame
+    if FC.keyDown(pc, "Left") then dx = dx - k end
+    if FC.keyDown(pc, "Right") then dx = dx + k end
+    if FC.keyDown(pc, "Up") then dy = dy + k end
+    if FC.keyDown(pc, "Down") then dy = dy - k end
+    return dx, dy
+end
+
+function FC.start(pc, pawn)
+    local cm = UI.sub(pc, "PlayerCameraManager")
+    if not cm then return end
+    local l = cm:GetCameraLocation()
+    local f, r, u = axesOf(cm:GetCameraRotation())
+    local tf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = l.X, Y = l.Y, Z = l.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local a = gs:BeginDeferredActorSpawnFromClass(pc, StaticFindObject("/Script/Engine.CameraActor"), tf, 1, nil)
+    if not valid(a) then error("could not spawn camera") end
+    gs:FinishSpawningActor(a, tf)
+    pc:SetViewTargetWithBlend(a, 0, 0, 0, false)
+    pcall(function() pc:SetIgnoreMoveInput(true) end)
+    pcall(function() pc:SetIgnoreLookInput(true) end)
+    FC.cam, FC.loc = a, { X = l.X, Y = l.Y, Z = l.Z }
+    FC.f, FC.r, FC.u = f, r, u
+    toast("Freecam ON  (mouse / arrows look, WASD, Space up, Ctrl down, Shift fast)")
+end
+
+function FC.stop(pc, pawn)
+    if not FC.cam then return end
+    pcall(function() pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false) end)
+    pcall(function() pc:SetIgnoreMoveInput(false) end)
+    pcall(function() pc:SetIgnoreLookInput(false) end)
+    pcall(function() if valid(FC.cam) then FC.cam:K2_DestroyActor() end end)
+    FC.cam, FC.loc = nil, nil
+end
+
+function FC.tick(pc, pawn, now)
+    if FC.tpReq then FC.tpReq = false; FC.teleport(pc, pawn) end
+    if FC.backReq then FC.backReq = false; FC.goBack(pawn) end
+    local dt = FC.last and clamp(now - FC.last, 0, 0.1) or 0
+    FC.last = now
+    if S.freecam and not FC.cam then
+        local ok, err = pcall(FC.start, pc, pawn)
+        if not ok then logErr("freecam", err); S.freecam = false; toast("Freecam failed: " .. tostring(err)) end
+        return
+    end
+    if not S.freecam then
+        if FC.cam then FC.stop(pc, pawn); toast("Freecam OFF") end
+        return
+    end
+    if not valid(FC.cam) then FC.cam = nil; return end
+    local f, u = FC.f, FC.u
+    if not FC.menuOpen then
+        local dx, dy = FC.look(pc)
+        local sens = math.rad(S.fcLook)
+        local up = { 0, 0, 1 }
+        if dx ~= 0 then f, u = spin(f, up, dx * sens), spin(u, up, dx * sens) end
+        if dy ~= 0 then
+            local r = norm(cross(u, f))
+            local nf, nu = spin(f, r, -dy * sens), spin(u, r, -dy * sens)
+            if math.abs(dot(nf, up)) < 0.985 then f, u = nf, nu end     -- no flip over the top
+        end
+        f = norm(f)
+        local r = norm(cross(u, f))
+        u = norm(cross(f, r))
+        FC.f, FC.u = f, u
+    end
+    local r = norm(cross(u, f))
+    local mx, my, mz = 0, 0, 0
+    if not FC.menuOpen then
+        if FC.keyDown(pc, "W") then mx, my, mz = mx + f[1], my + f[2], mz + f[3] end
+        if FC.keyDown(pc, "S") then mx, my, mz = mx - f[1], my - f[2], mz - f[3] end
+        if FC.keyDown(pc, "D") then mx, my, mz = mx + r[1], my + r[2], mz + r[3] end
+        if FC.keyDown(pc, "A") then mx, my, mz = mx - r[1], my - r[2], mz - r[3] end
+        if FC.keyDown(pc, "SpaceBar") then mx, my, mz = mx + u[1], my + u[2], mz + u[3] end
+        if FC.keyDown(pc, "LeftControl") or FC.keyDown(pc, "C") then mx, my, mz = mx - u[1], my - u[2], mz - u[3] end
+    end
+    local len = vlen(mx, my, mz)
+    if len > 0 then
+        local m = S.fcSpeed * 100 * (FC.keyDown(pc, "LeftShift") and 3 or 1) * dt / len
+        FC.loc.X, FC.loc.Y, FC.loc.Z = FC.loc.X + mx * m, FC.loc.Y + my * m, FC.loc.Z + mz * m
+    end
+    FC.cam:K2_SetActorLocationAndRotation(FC.loc, FC.rotOf(f, u), false, {}, true)
+end
+
+------------------------------------------------------------------------------
+-- Waypoints: markers.txt (name|prospect|x|y|z). Each prospect has its own list.
+------------------------------------------------------------------------------
+local WP = { list = nil, file = modDir .. "markers.txt", key = nil, title = "?" }
+function WP.world(pc, now)
+    if WP.key and now < (WP.keyAt or 0) then return WP.key end
+    WP.keyAt = now + 10
+    local gs, id, nm = UI.gameState(pc), nil, nil
+    if gs then
+        pcall(function() id = toStr(gs.ReplicatedActiveProspect.ProspectID) end)
+        pcall(function() nm = toStr(gs.ReplicatedActiveProspect.LobbyName) end)
+        if not (nm and nm:find("%S")) then pcall(function() nm = toStr(gs.ReplicatedActiveProspect.ProspectDTKey) end) end
+    end
+    if not (id and id:find("%S")) then
+        pcall(function() id = toStr(lib("/Script/Engine.Default__GameplayStatics"):GetCurrentLevelName(pc, true)) end)
+    end
+    id = (id or "world"):gsub("[|\n]", "")
+    if id ~= WP.key then WP.key, WP.title = id, (nm and nm:find("%S")) and nm or id; log("prospect: %s (%s)", WP.title, id) end
+    return WP.key
+end
+function WP.load()
+    if WP.list then return WP.list end
+    WP.list = {}
+    local f = io.open(WP.file, "r")
+    if f then
+        for line in f:lines() do
+            local n, p, x, y, z = line:match("^(.-)|(.-)|([%-%d%.e]+)|([%-%d%.e]+)|([%-%d%.e]+)%s*$")
+            if n and tonumber(x) then WP.list[#WP.list + 1] = { name = n, world = p, x = tonumber(x), y = tonumber(y), z = tonumber(z) } end
+        end
+        f:close()
+    end
+    return WP.list
+end
+function WP.save()
+    local f = io.open(WP.file, "w")
+    if not f then toast("Could not write markers.txt"); return end
+    for _, m in ipairs(WP.load()) do f:write(string.format("%s|%s|%.1f|%.1f|%.1f\n", m.name, m.world, m.x, m.y, m.z)) end
+    f:close()
+end
+function WP.here()                       -- list positions of this prospect's waypoints
+    local out = {}
+    for i, m in ipairs(WP.load()) do if m.world == WP.key then out[#out + 1] = i end end
+    return out
+end
+function WP.put(name, x, y, z)
+    WP.load()
+    WP.list[#WP.list + 1] = { name = name, world = WP.key or "world", x = x, y = y, z = z }
+    WP.save()
+end
+function WP.add(name)
+    local pc = getPC()
+    local pawn = getPawn(pc)
+    local x, y, z
+    if pawn then
+        if S.freecam and FC.loc then x, y, z = FC.loc.X, FC.loc.Y, FC.loc.Z else x, y, z = actorLoc(pawn) end
+    end
+    if not x then return end
+    WP.world(pc, os.clock())
+    name = (name or ""):gsub("[|\n]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then name = "Mark " .. (#WP.here() + 1) end
+    WP.put(name:sub(1, 24), x, y, z)
+    toast("Waypoint added: " .. name:sub(1, 24))
+end
+WP.DEATH = "Last death"
+function WP.death(x, y, z)
+    if not S.deathMark then return end
+    local list = WP.load()
+    for i = #list, 1, -1 do if list[i].name == WP.DEATH and list[i].world == WP.key then table.remove(list, i) end end
+    WP.put(WP.DEATH, x, y, z)
+    toast("Death spot marked")
+end
+function WP.delete(i)
+    local m = table.remove(WP.load(), i)
+    WP.save()
+    if m then toast("Waypoint deleted: " .. m.name) end
+end
+function WP.go(i)
+    local pawn = getPawn()
+    local m = WP.load()[i]
+    if pawn and m then FC.teleportTo(pawn, { X = m.x, Y = m.y, Z = m.z + 100 }, m.name) end
+end
+function WP.draw()
+    local used = 0
+    if S.marksOn and Cam.ok then
+        for _, m in ipairs(WP.load()) do
+            if used >= CFG.MARK_POOL then break end
+            if m.world == WP.key then
+                local sx, sy, dist = Cam.project(m.x, m.y, m.z)
+                if sx and dist <= S.markRange then
+                    used = used + 1
+                    local col = m.name == WP.DEATH and { 1, 0.25, 0.2 } or { 1, 1, 1 }
+                    setLabel(UI.marks[used], string.format("[%s]  %dm", m.name, math.floor(dist + 0.5)), col, sx, sy - 7)
+                    setDot(UI.mdots[used], sx, sy, 9, col)
+                end
+            end
+        end
+    end
+    for i = used + 1, #UI.marks do hideEl(UI.marks[i]); hideEl(UI.mdots[i]) end
+end
+
+------------------------------------------------------------------------------
+-- Menu: ModernGUI v1 (see project doc claude/moderngui.md)
+------------------------------------------------------------------------------
+local TABS = {
+    { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
+    { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
+    { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
+    { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
+    { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
+    { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
+    { id = "keys",     name = "Keybinds",   title = "Keys for features" },
+    { id = "settings", name = "Settings",   title = "Profiles, interface and reset" },
+}
+local M = { open = false, tab = 1, focus = 0, auth = false, keyQ = {}, anim = {}, dt = 0, openT = 0, closeT = nil,
+            tabT = 0, profName = "", markName = "", confirm = nil, confirmT = 0 }
+local LH = { TOGGLE = 31, SLIDER = 48, SEGLABEL = 24, SEGROW = 32, BUTTON = 38, TEXT = 22, LEGEND = 22, CARD_HEAD = 42, CARD_PAD = 14 }
+M.LH = LH
+
+-- Theme: sRGB hex converted to linear (UMG colours are linear). Accent: cyan.
+local T = {
+    winBg = hx("#141518"), winEdge = hx("#2a2c31"), side = hx("#0e0f11"), card = hx("#1b1c20"),
+    cardEdge = hx("#26282d"), ctrl = hx("#2b2d33"), ctrlHov = hx("#383b42"),
+    green = hx("#3ec6e0"), greenDk = hx("#17525e"), greenBg = hx("#10292f"),
+    text = hx("#eceef1"), dim = hx("#8c9098"), off = hx("#585c64"), knobOff = hx("#a3a7ae"),
+    warn = hx("#f5d142"), red = hx("#f2555a"), field = hx("#111215"), white = { 1, 1, 1 },
+}
+
+function M.tween(key, target, speed)
+    if not S.menuAnim then M.anim[key] = target; return target end
+    local v = M.anim[key]
+    if v == nil then v = target end
+    v = v + (target - v) * (1 - math.exp(-(speed or 18) * M.dt))
+    if math.abs(target - v) < 0.002 then v = target end
+    M.anim[key] = v
+    return v
+end
+function M.ease(t0, dur, now)
+    if not S.menuAnim then return 1 end
+    local t = clamp((now - t0) / dur, 0, 1)
+    return 1 - (1 - t) ^ 3
+end
+
+------------------------------------------------------------------------------
+-- Settings profiles
+------------------------------------------------------------------------------
+SET.SKIP = { cfgRev = true, profiles = true, profile = true, freecam = true }
+
+function SET.list()
+    local out = {}
+    for n in (S.profiles or ""):gmatch("[^|]+") do out[#out + 1] = n end
+    return out
+end
+function SET.setList(list) S.profiles = table.concat(list, "|") end
+function SET.path(name) return modDir .. "profile_" .. name .. ".txt" end
+function SET.clean(name)
+    name = (name or ""):gsub("[^%w _%-]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    return name:sub(1, 24)
+end
+function SET.afterChange()
+    ESP.restart()
+    BIND.on, BIND.down = {}, {}
+    M.anim = {}
+    saveSoon()
+end
+function SET.save(name)
+    name = SET.clean(name)
+    if name == "" then toast("Type a profile name first"); return end
+    if not saveSettings(SET.path(name), SET.SKIP) then toast("Could not write profile " .. name); return end
+    local list, found = SET.list(), false
+    for _, n in ipairs(list) do if n:lower() == name:lower() then found = true end end
+    if not found then list[#list + 1] = name; SET.setList(list) end
+    S.profile = name
+    saveSoon()
+    toast((found and "Profile updated: " or "Profile saved: ") .. name)
+end
+function SET.load(name)
+    if not loadSettings(SET.path(name), SET.SKIP) then toast("Profile file missing: " .. name); return end
+    S.profile = name
+    SET.afterChange()
+    toast("Profile loaded: " .. name)
+end
+function SET.delete(name)
+    pcall(os.remove, SET.path(name))
+    local list = {}
+    for _, n in ipairs(SET.list()) do if n ~= name then list[#list + 1] = n end end
+    SET.setList(list)
+    if S.profile == name then S.profile = "" end
+    saveSoon()
+    toast("Profile deleted: " .. name)
+end
+function SET.reset()
+    for k, v in pairs(SET.defaults) do
+        if not SET.SKIP[k] and k:sub(1, 4) ~= "key_" and k:sub(1, 6) ~= "kmode_" then S[k] = v end
+    end
+    S.freecam, S.profile = false, ""
+    SET.afterChange()
+    toast("All settings reset to default (keybinds kept)")
+end
+function SET.confirm(id, now)
+    if M.confirm == id and now - M.confirmT < 3 then M.confirm = nil; return true end
+    M.confirm, M.confirmT = id, now
+    return false
+end
+function SET.armed(id) return M.confirm == id and os.clock() - M.confirmT < 3 end
+
+local Mouse = { x = -1, y = -1 }
+local function inRect(x, y, rx, ry, rw, rh) return x >= rx and x <= rx + rw and y >= ry and y <= ry + rh end
+local function hov(x, y, w, h) return inRect(Mouse.x, Mouse.y, x, y, w, h) end
+
+local toggleMenu, switchTab
+
+------------------------------------------------------------------------------
+-- Info HUD: a stats panel (value, bar, time left) and a card for the creature you look at.
+-- Time left is measured: how fast a value fell during the last minute.
+------------------------------------------------------------------------------
+local HUD = { V = nil, readAt = 0, tr = {}, pool = {} }
+HUD.ROWS = {
+    { id = "hp",  name = "Health",  cur = "Health",      max = "MaxHealth",  fn = "GetMaxHealth",  col = { 0.30, 0.85, 0.40 } },
+    { id = "sta", name = "Stamina", cur = "Stamina",     max = "MaxStamina", fn = "GetMaxStamina", col = { 0.85, 0.75, 0.20 } },
+    { id = "oxy", name = "Oxygen",  cur = "OxygenLevel", max = "MaxOxygen",  fn = "GetMaxOxygen",  col = { 0.10, 0.45, 0.95 }, eta = true },
+    { id = "wat", name = "Water",   cur = "WaterLevel",  max = "MaxWater",   fn = "GetMaxWater",   col = { 0.10, 0.75, 0.85 }, eta = true },
+    { id = "foo", name = "Food",    cur = "FoodLevel",   max = "MaxFood",    fn = "GetMaxFood",    col = { 0.95, 0.45, 0.10 }, eta = true },
+}
+function HUD.reset() HUD.V, HUD.tr, HUD.readAt, HUD.drag, HUD.dead, HUD.card, HUD.last = nil, {}, 0, nil, nil, nil, nil end
+
+-- samples once a second; a rise (you ate, refilled) starts again. Seconds left, or nil.
+function HUD.eta(id, v, now)
+    local q = HUD.tr[id]
+    if not q or v > q[#q][2] then q = { { now, v } }; HUD.tr[id] = q; return nil end
+    if now - q[#q][1] >= 1 then
+        q[#q + 1] = { now, v }
+        while now - q[1][1] > 60 do table.remove(q, 1) end
+    end
+    local a = q[1]
+    local dt, dv = now - a[1], a[2] - v
+    if dt < 15 or dv <= 0 then return nil end
+    return v / (dv / dt)
+end
+function HUD.time(s)
+    if s >= 5400 then return string.format("%.1f h", s / 3600) end
+    if s >= 90 then return string.format("%d min", math.floor(s / 60 + 0.5)) end
+    return string.format("%d s", math.floor(s + 0.5))
+end
+function HUD.read(pc, pawn, now)
+    if now < HUD.readAt then return end
+    HUD.readAt = now + 0.25
+    local st = UI.sub(pawn, "ActorState")
+    if not st then HUD.V = nil; logOnce("nostate", "info: no ActorState on %s", className(pawn)); return end
+    local V = {}
+    for _, r in ipairs(HUD.ROWS) do
+        local cur, max = tonumber(st[r.cur]), nil
+        pcall(function() max = tonumber(st[r.fn](st)) end)
+        if not max or max <= 0 then max = tonumber(st[r.max]) end
+        if cur and max and max > 0 then
+            V[r.id] = { cur = cur, max = max, p = clamp(cur / max, 0, 1), eta = r.eta and HUD.eta(r.id, cur, now) or nil }
+        end
+    end
+    V.tin, V.tout = tonumber(st.InternalTemperature), tonumber(st.ModifiedExternalTemperature) or tonumber(st.ExternalTemperature)
+    V.biome = UI.row(st, "CurrentBiome")
+    local dead = tonumber(st.CurrentAliveState) == 1
+    if dead and not HUD.dead then
+        local x, y, z = actorLoc(pawn)
+        if x then WP.death(x, y, z) end
+    end
+    HUD.dead = dead
+    if now >= (HUD.clockAt or 0) then
+        HUD.clockAt = now + 1
+        HUD.clock = nil
+        local t = VIS.tod(pc)
+        if t then pcall(function()
+            local h, m = tonumber(t:GetTimeOfDayHour()), tonumber(t:GetTimeOfDayMinutes())
+            if h then HUD.clock = string.format("%02d:%02d", math.floor(h) % 24, math.floor(m or 0) % 60) end
+        end) end
+    end
+    V.clock = HUD.clock
+    if not HUD.logged then
+        HUD.logged = true
+        local p = {}
+        for _, r in ipairs(HUD.ROWS) do local v = V[r.id]; p[#p + 1] = r.name .. " " .. (v and (v.cur .. "/" .. v.max) or "-") end
+        log("info: %s, temperature in %s out %s, clock %s, biome %s", table.concat(p, ", "), tostring(V.tin), tostring(V.tout), tostring(V.clock), tostring(V.biome))
+    end
+    HUD.V = V
+end
+
+-- widgets in their own pools, reused in drawing order
+function HUD.begin(id)
+    UI.hud = UI.hud or {}
+    local p = UI.hud[id]
+    if not p then p = { r = {}, t = {} }; UI.hud[id] = p end
+    p.ri, p.ti = 0, 0
+    HUD.p = p
+end
+function HUD.rect(x, y, w, h, col, a)
+    local p = HUD.p
+    p.ri = p.ri + 1
+    local e = p.r[p.ri]
+    if not e then
+        local img, slot = newImage("Hud", Z.hud)
+        styleBrush(img)
+        e = { widget = img, img = img, slot = slot, shown = false }
+        p.r[p.ri] = e
+    end
+    if w < 0.5 then hideEl(e); return end
+    local ck = col[1] .. "," .. col[2] .. "," .. col[3] .. "," .. a
+    if e.ckey ~= ck then e.img:SetColorAndOpacity({ R = col[1], G = col[2], B = col[3], A = a }); e.ckey = ck end
+    moveSlot(e, x, y, w, h)
+    showEl(e)
+end
+function HUD.text(txt, x, y, col, size, ax, bold)
+    local p = HUD.p
+    p.ti = p.ti + 1
+    local e = p.t[p.ti]
+    if not e then e = newLabel(size, 0.5, Z.hud + 1, true); p.t[p.ti] = e end
+    local fk = size .. (bold and "b" or "")
+    if e.fk ~= fk then setFontStyle(e.tb, size, bold); e.fk = fk end
+    if e.ax ~= ax then pcall(function() e.slot:SetAlignment({ X = ax, Y = 0.5 }) end); e.ax = ax end
+    setLabel(e, txt, col, x, y)
+end
+function HUD.finish()
+    local p = HUD.p
+    for i = p.ri + 1, #p.r do hideEl(p.r[i]) end
+    for i = p.ti + 1, #p.t do hideEl(p.t[i]) end
+end
+function HUD.hide() for _, p in pairs(UI.hud or {}) do for _, e in ipairs(p.r) do pcall(hideEl, e) end; for _, e in ipairs(p.t) do pcall(hideEl, e) end end end
+
+function HUD.place(id, w, h)
+    local cw, ch = (Cam.w or 1920) / (Cam.scale or 1), (Cam.h or 1080) / (Cam.scale or 1)
+    local x, y = S[id .. "X"], S[id .. "Y"]
+    if x < 0 or y < 0 then
+        if id == "info" then x, y = 24, ch * 0.32 else x, y = cw - w - 24, ch * 0.32 end
+    end
+    x, y = clamp(x, 0, math.max(0, cw - w)), clamp(y, 0, math.max(0, ch - h))
+    HUD.box = HUD.box or {}
+    HUD.box[id] = { x, y, w, h }
+    return x, y
+end
+function HUD.over(x, y, w, h)            -- mouse on a panel and not on the menu window above it
+    return inRect(Mouse.x, Mouse.y, x, y, w, h) and not (G.shown and M.win and inRect(Mouse.x, Mouse.y, M.win[1], M.win[2], M.win[3], M.win[4]))
+end
+function HUD.frame(id, x, y, w, h, k)
+    local hot = M.open and (HUD.drag and HUD.drag.id == id or (not HUD.drag and HUD.over(x, y, w, h)))
+    HUD.rect(x - 1, y - 1, w + 2, h + 2, hot and T.green or T.winEdge, hot and 1 or 0.9)
+    HUD.rect(x, y, w, h, T.winBg, 0.82)
+    HUD.rect(x, y, w, 2 * k, T.green, 1)
+end
+function HUD.panel()
+    HUD.begin("info")
+    local V = HUD.V
+    if S.infoOn and V then
+        local fs = S.infoSize
+        local k = fs / 12
+        local rows = 0
+        for _, r in ipairs(HUD.ROWS) do if V[r.id] then rows = rows + 1 end end
+        local extra = {}
+        if S.infoTemp and V.tin then extra[#extra + 1] = { "Body / outside", string.format("%d / %s", V.tin, V.tout and math.floor(V.tout) or "?") } end
+        if S.infoClock and V.clock then extra[#extra + 1] = { "Time", V.clock } end
+        if S.infoBiome and V.biome then extra[#extra + 1] = { "Biome", UI.pretty(V.biome) } end
+        local w, rh, eh = 250 * k, 30 * k, 20 * k
+        local h = 12 * k + rows * rh + #extra * eh + (#extra > 0 and 4 * k or 0)
+        local x, y = HUD.place("info", w, h)
+        HUD.frame("info", x, y, w, h, k)
+        local cy = y + 8 * k
+        for _, r in ipairs(HUD.ROWS) do
+            local v = V[r.id]
+            if v then
+                local low = v.p < 0.2
+                HUD.text(r.name, x + 12 * k, cy + 9 * k, low and T.red or T.text, fs, 0)
+                if v.eta and v.eta < 36000 then HUD.text(HUD.time(v.eta), x + w * 0.62, cy + 9 * k, v.eta < 300 and T.red or T.dim, fs, 0.5) end
+                HUD.text(string.format("%d%%", math.floor(v.p * 100 + 0.5)), x + w - 12 * k, cy + 9 * k, low and T.red or T.text, fs, 1, true)
+                HUD.rect(x + 12 * k, cy + 20 * k, w - 24 * k, 4 * k, T.ctrl, 1)
+                HUD.rect(x + 12 * k, cy + 20 * k, (w - 24 * k) * v.p, 4 * k, low and T.red or r.col, 1)
+                cy = cy + rh
+            end
+        end
+        cy = cy + 2 * k
+        for _, e in ipairs(extra) do
+            HUD.text(e[1], x + 12 * k, cy + 9 * k, T.dim, fs, 0)
+            HUD.text(e[2], x + w - 12 * k, cy + 9 * k, T.text, fs, 1)
+            cy = cy + eh
+        end
+    elseif HUD.box then HUD.box.info = nil end
+    HUD.finish()
+end
+-- creature nearest to the crosshair inside S.cardAngle degrees, read directly 5 times a second
+function HUD.aim(now)
+    if now < (HUD.aimAt or 0) then return end
+    HUD.aimAt = now + 0.2
+    HUD.card = nil
+    if not (S.cardOn and Cam.ok) then return end
+    local best, ba = nil, math.cos(math.rad(S.cardAngle))
+    for _, e in ipairs(ESP.npcs or {}) do
+        local dx, dy, dz = e.x - Cam.x, e.y - Cam.y, e.z - Cam.z
+        local l = vlen(dx, dy, dz)
+        if l > 1 then
+            local c = (dx * Cam.fx + dy * Cam.fy + dz * Cam.fz) / l
+            if c > ba then best, ba = e, c end
+        end
+    end
+    if not best or not best.actor or not valid(best.actor) or UI.dying(best.actor) then return end
+    local st = UI.sub(best.actor, "ActorState")
+    if not st or tonumber(st.CurrentAliveState) == 1 then return end
+    local C = { name = best.name, tame = best.kind == ESP.K.tame, note = best.note }
+    C.hp, C.max, C.lvl, C.armor = tonumber(st.Health), tonumber(st.MaxHealth), tonumber(st.Level), tonumber(st.Armor)
+    local tg = UI.sub(best.actor, "CurrentTarget")
+    if tg then
+        if addr(tg) == ESP.me then C.target, C.me = "YOU", true
+        else C.target = prettyClass(className(tg)):gsub("^NPC ", ""):gsub(" Character", "") end
+    end
+    local x, y, z = actorLoc(best.actor)
+    if x then C.d = vlen(x - Cam.x, y - Cam.y, z - Cam.z) / 100 end
+    HUD.card = C
+end
+function HUD.creature()
+    HUD.begin("card")
+    local C = HUD.card
+    if C then
+        local fs = S.infoSize
+        local k = fs / 12
+        local lines = {}
+        lines[#lines + 1] = { "Distance", string.format("%d m", math.floor((C.d or 0) + 0.5)) }
+        if C.armor and C.armor > 0 then lines[#lines + 1] = { "Armor", tostring(C.armor) } end
+        if C.target then lines[#lines + 1] = { "Target", C.target, C.me and T.red or T.text } end
+        if C.note then lines[#lines + 1] = { "Taming", (C.note:gsub("^taming ", "")) } end
+        local w, h = 250 * k, 58 * k + #lines * 20 * k
+        local x, y = HUD.place("card", w, h)
+        HUD.frame("card", x, y, w, h, k)
+        HUD.text(C.name, x + 12 * k, y + 18 * k, C.me and T.red or (C.tame and { 0.3, 1, 0.42 } or T.text), fs + 2, 0, true)
+        if C.lvl and C.lvl > 0 then HUD.text("Lv " .. C.lvl, x + w - 12 * k, y + 18 * k, T.dim, fs, 1) end
+        if C.hp and C.max and C.max > 0 then
+            local p = clamp(C.hp / C.max, 0, 1)
+            HUD.rect(x + 12 * k, y + 32 * k, w - 24 * k, 14 * k, T.ctrl, 1)
+            HUD.rect(x + 12 * k, y + 32 * k, (w - 24 * k) * p, 14 * k, C.tame and { 0.1, 0.5, 0.2 } or { 0.65, 0.08, 0.06 }, 1)
+            HUD.text(string.format("%d / %d", C.hp, C.max), x + w * 0.5, y + 39 * k, T.white, fs - 1, 0.5, true)
+        end
+        for i, l in ipairs(lines) do
+            local ly = y + 50 * k + (i - 0.5) * 20 * k
+            HUD.text(l[1], x + 12 * k, ly, T.dim, fs, 0)
+            HUD.text(l[2], x + w - 12 * k, ly, l[3] or T.text, fs, 1)
+        end
+    elseif HUD.box then HUD.box.card = nil end
+    HUD.finish()
+end
+function HUD.tick(pc, pawn, now)
+    local d = HUD.drag
+    if d then
+        if M.open then S[d.id .. "X"], S[d.id .. "Y"] = math.max(0, Mouse.x - d.dx), math.max(0, Mouse.y - d.dy) else HUD.drag = nil; saveSoon() end
+    end
+    if S.infoOn or S.deathMark then HUD.read(pc, pawn, now) end
+    HUD.aim(now)
+    if now >= (HUD.drawAt or 0) or HUD.drag or M.open then
+        HUD.drawAt = now + 0.1
+        HUD.panel()
+        HUD.creature()
+    end
+end
+-- click while the menu is open: pick a panel up / put it down
+function HUD.click()
+    if HUD.drag then HUD.drag = nil; saveSoon(); return true end
+    for id, b in pairs(HUD.box or {}) do
+        if HUD.over(b[1], b[2], b[3], b[4]) then
+            HUD.drag = { id = id, dx = Mouse.x - b[1], dy = Mouse.y - b[2] }
+            return true
+        end
+    end
+    return false
+end
+UI.hbClick = HUD.click
+
+UI.hideHud = HUD.hide
+
+------------------------------------------------------------------------------
+-- Tab content
+------------------------------------------------------------------------------
+function M.fieldRow(value, placeholder, btn, fn, style)
+    return { t = "draw", h = function() return 44 end, fn = function(x, y, w, k, fs)
+        local fh, bw = 32 * k, (btn and 92 or 0) * k
+        local fw = w - bw - (btn and 8 or 0) * k
+        local v = value()
+        local typing = v ~= ""
+        gRect(x, y, fw, fh, typing and T.green or T.cardEdge, 1, 2 * k)
+        gRect(x + 1, y + 1, fw - 2, fh - 2, T.field, 1, 2 * k)
+        local caret = (math.floor(os.clock() * 2) % 2 == 0) and "_" or " "
+        gText(typing and (v .. caret) or placeholder, x + 10 * k, y + fh * 0.5, typing and T.text or T.off, fs)
+        if btn then M.drawButton({ id = "fr" .. btn, label = btn, style = style or "solid", fn = fn }, x + fw + 8 * k, y, bw, k, fs) end
+    end }
+end
+
+function M.listRows(getRows, maxRows, empty)
+    return { t = "draw", h = function() return math.max(1, math.min(maxRows, #getRows())) * 38 + 4 end,
+             fn = function(x, y, w, k, fs)
+        local rows = getRows()
+        if #rows == 0 then gText(empty or "Nothing here", x, y + 16 * k, T.off, math.max(8, fs - 1)); return end
+        local sfs = math.max(8, fs - 1)
+        for i = 1, math.min(maxRows, #rows) do
+            local r = rows[i]
+            local ry, rh = y + (i - 1) * 38 * k, 32 * k
+            gRect(x, ry, w, rh, r.active and T.greenBg or (hov(x, ry, w, rh) and T.ctrl or T.field), 1, 2 * k)
+            if r.dot then gRect(x + 10 * k, ry + rh * 0.5 - 4 * k, 8 * k, 8 * k, r.dot, 1, 1 * k) end
+            gText(r.label, x + (r.dot and 26 or 12) * k, ry + rh * 0.5, r.col or T.text, sfs, 0, 0.5, r.active)
+            local bx = x + w - 6 * k
+            for j = #(r.buttons or {}), 1, -1 do
+                local b = r.buttons[j]
+                local bw = (b.w or 64) * k
+                bx = bx - bw
+                M.drawButton({ id = "lr" .. i .. "_" .. j .. b.label, label = b.label, style = b.style, fn = b.fn, host = b.host },
+                             bx, ry + (rh - (LH.BUTTON - 6) * k) * 0.5, bw, k, math.max(8, fs - 2))
+                bx = bx - 6 * k
+            end
+            if r.right then gText(r.right, bx - 4 * k, ry + rh * 0.5, r.rcol or T.dim, sfs, 1, 0.5) end
+        end
+    end }
+end
+
+local function cardsFor(id)
+    if id == "esp" then
+        local chips, ores = {}, {}
+        for _, kd in ipairs(ESP.KINDS) do chips[#chips + 1] = { k = kd.setting, label = kd.label, col = kd.col } end
+        for _, o in ipairs(ORES) do ores[#ores + 1] = { k = "ore_" .. o.id, label = o.label, col = o.col } end
+        return {
+            { title = "ESP", items = {
+                { t = "toggle", k = "esp", label = "Enable ESP" },
+                { t = "chips", cols = 2, items = chips },
+                { t = "text", text = function() return string.format("%d things shown. Red creature = it is after you.", ESP.count) end },
+            } },
+            { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
+            { title = "RANGE", items = {
+                { t = "slider", k = "liveRange", label = "Creatures / tames", min = 20, max = 500, step = 10, fmt = "%d m" },
+                { t = "slider", k = "oreRange", label = "Ores", min = 20, max = 500, step = 10, fmt = "%d m" },
+                { t = "slider", k = "farRange", label = "Far ore rocks", min = 50, max = 1500, step = 50, fmt = "%d m" },
+                { t = "slider", k = "deepRange", label = "Deep ore / exotics", min = 100, max = 5000, step = 100, fmt = "%d m" },
+                { t = "slider", k = "poiRange", label = "Caves, points, players", min = 50, max = 5000, step = 50, fmt = "%d m" },
+                { t = "slider", k = "itemRange", label = "Items / corpses", min = 10, max = 200, step = 10, fmt = "%d m" },
+            } },
+        }
+    elseif id == "style" then
+        return {
+            { title = "LABELS", items = {
+                { t = "toggle", k = "espDist", label = "Distance" },
+                { t = "toggle", k = "espLevel", label = "Creature level" },
+                { t = "toggle", k = "espHealth", label = "Creature health" },
+                { t = "toggle", k = "espDots", label = "Dots" },
+                { t = "slider", k = "espMax", label = "Max labels (not ores)", min = 10, max = 100, step = 5, fmt = "%d" },
+                { t = "slider", k = "oreMax", label = "Max ore labels", min = 5, max = 100, step = 5, fmt = "%d" },
+                { t = "seg", k = "espFps", label = "Update rate", cols = 4, opts = { { 0, "Max" }, { 120, "120" }, { 60, "60" }, { 30, "30" } } },
+            } },
+            { title = "TEXT", items = {
+                { t = "slider", k = "textSize", label = "Text size", min = 7, max = 24, step = 1, fmt = "%d" },
+                { t = "seg", k = "textOut", label = "Text outline", cols = 4, opts = { { 0, "Off" }, { 1, "Thin" }, { 2, "Medium" }, { 3, "Thick" } } },
+                { t = "toggle", k = "textBg", label = "Text background" },
+                { t = "slider", k = "textBgA", label = "Background strength", min = 10, max = 100, step = 5, fmt = "%d%%" },
+            } },
+            { title = "BOXES", items = {
+                { t = "toggle", k = "npcBox", label = "Creature boxes" },
+                { t = "toggle", k = "plrBox", label = "Player boxes" },
+                { t = "toggle", k = "plrLine", label = "Player lines" },
+                { t = "slider", k = "boxRange", label = "Box range", min = 10, max = 300, step = 10, fmt = "%d m" },
+                { t = "seg", k = "boxFps", label = "Box update rate", cols = 4, opts = { { 0, "Max" }, { 60, "60" }, { 30, "30" }, { 20, "20" } } },
+            } },
+        }
+    elseif id == "info" then
+        return {
+            { title = "STATS PANEL", items = {
+                { t = "toggle", k = "infoOn", label = "Show stats panel" },
+                { t = "toggle", k = "infoTemp", label = "Temperature" },
+                { t = "toggle", k = "infoClock", label = "Clock" },
+                { t = "toggle", k = "infoBiome", label = "Biome" },
+                { t = "slider", k = "infoSize", label = "Panel size", min = 8, max = 22, step = 1, fmt = "%d" },
+                { t = "text", text = "Time left needs 15 s of measuring." },
+            } },
+            { title = "CREATURE CARD", items = {
+                { t = "toggle", k = "cardOn", label = "Show card for the creature you look at" },
+                { t = "slider", k = "cardAngle", label = "Aim tolerance", min = 1, max = 20, step = 1, fmt = "%d deg" },
+            } },
+            { title = "POSITION", items = {
+                { t = "text", text = "Menu open: click a panel, move, click to place." },
+                { t = "button", label = "Reset positions", fn = function()
+                    S.infoX, S.infoY, S.cardX, S.cardY = -1, -1, -1, -1; saveSoon(); toast("Panels back in place") end },
+            } },
+        }
+    elseif id == "player" then
+        return {
+            { title = "SURVIVAL", items = {
+                { t = "toggle", k = "keepHealth", label = "Keep health full", host = true },
+                { t = "toggle", k = "keepStamina", label = "Keep stamina full", host = true },
+                { t = "toggle", k = "keepOxygen", label = "Keep oxygen full", host = true },
+                { t = "toggle", k = "keepFood", label = "Keep food full", host = true },
+                { t = "toggle", k = "keepWater", label = "Keep water full", host = true },
+                { t = "text", text = "Refilled 5 times a second. One big hit still kills." },
+            } },
+            { title = "MOVEMENT", items = {
+                { t = "slider", k = "speed", label = "Move speed", min = 0.5, max = 4, step = 0.05, fmt = "x%.2f", host = true },
+                { t = "slider", k = "jump", label = "Jump height", min = 0.5, max = 4, step = 0.05, fmt = "x%.2f", host = true },
+                { t = "slider", k = "gravity", label = "Gravity", min = 0.1, max = 2, step = 0.05, fmt = "x%.2f", host = true },
+                { t = "slider", k = "timeScale", label = "Time speed (you only)", min = 1, max = 3, step = 0.1, fmt = "x%.1f", host = true },
+                { t = "button", label = "Reset movement", fn = function()
+                    S.speed, S.jump, S.gravity, S.timeScale = 1, 1, 1, 1; saveSoon(); toast("Movement back to normal") end },
+                { t = "text", text = function() return string.format("Speed now: %.1f m/s", PM.speedNow(getPawn())) end },
+            } },
+            { title = "REACH", items = {
+                { t = "slider", k = "reach", label = "Interact reach", min = 1, max = 5, step = 0.25, fmt = "x%.2f" },
+                { t = "text", text = "As a client the host may refuse far actions." },
+            } },
+            { title = "BACKPACK", items = {
+                { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
+                { t = "button", label = "Sort backpack", fn = function() withPawn(PM.sort) end },
+            } },
+        }
+    elseif id == "nav" then
+        return {
+            { title = "FREECAM", items = {
+                { t = "toggle", k = "freecam", label = "Freecam" },
+                { t = "slider", k = "fcSpeed", label = "Freecam speed", min = 2, max = 100, step = 1, fmt = "%d m/s" },
+                { t = "slider", k = "fcLook", label = "Look speed", min = 0.1, max = 5, step = 0.1, fmt = "%.1f" },
+                { t = "button", label = "Teleport to freecam", host = true, fn = function() FC.tpReq = true end },
+                { t = "button", label = "Teleport back", host = true, fn = function() FC.backReq = true end },
+                { t = "text", text = "Mouse / arrows look, WASD, Space, Ctrl, Shift." },
+            } },
+            { title = "WAYPOINTS", items = {
+                { t = "toggle", k = "marksOn", label = "Show waypoints" },
+                { t = "toggle", k = "deathMark", label = "Mark where I die" },
+                { t = "slider", k = "markRange", label = "Show up to", min = 100, max = 10000, step = 100, fmt = "%d m" },
+                M.fieldRow(function() return M.markName end, "Name (optional), Enter adds", "Add here",
+                           function() local n = M.markName; M.markName = ""; onGameThread(function() WP.add(n) end) end),
+                { t = "text", text = function() return "Prospect: " .. WP.title end },
+                M.listRows(function()
+                    local rows = {}
+                    for _, i in ipairs(WP.here()) do
+                        local del = "wdel" .. i
+                        rows[#rows + 1] = { label = WP.load()[i].name, buttons = {
+                            { label = "Go", host = true, fn = function() onGameThread(function() WP.go(i) end) end },
+                            { label = SET.armed(del) and "Sure?" or "Del", style = "danger",
+                              fn = function() if SET.confirm(del, os.clock()) then WP.delete(i) end end } } }
+                    end
+                    return rows
+                end, 9, "No waypoints on this prospect yet"),
+            } },
+        }
+    elseif id == "world" then
+        return {
+            { title = "CAMERA", items = {
+                { t = "slider", k = "fov", label = "FOV (0 = game)", min = 0, max = 150, step = 5, fmt = "%d" },
+                { t = "text", text = "Aiming still zooms." },
+            } },
+            { title = "LIGHT", items = {
+                { t = "toggle", k = "fullbright", label = "Fullbright" },
+                { t = "slider", k = "fbBias", label = "Brightness", min = 0.5, max = 8, step = 0.5, fmt = "+%.1f" },
+                { t = "toggle", k = "fbLight", label = "Lamp at the camera (caves)" },
+                { t = "slider", k = "fbPower", label = "Lamp strength", min = 5, max = 300, step = 5, fmt = "%d" },
+                { t = "slider", k = "fbRadius", label = "Lamp radius", min = 5, max = 100, step = 5, fmt = "%d m" },
+            } },
+            { title = "VIEW", items = {
+                { t = "toggle", k = "noFog", label = "No fog / sandstorm haze" },
+                { t = "toggle", k = "noClouds", label = "No clouds" },
+                { t = "toggle", k = "noScreenFx", label = "No cold, heat, damage and water effects" },
+            } },
+            { title = "TIME OF DAY", items = {
+                { t = "draw", h = function() return LH.BUTTON end, fn = function(x, y, w, k, fs)
+                    local bw = (w - 3 * 6 * k) / 4
+                    for i, b in ipairs({ { 7, "Morning" }, { 12, "Noon" }, { 18, "Evening" }, { 0, "Night" } }) do
+                        M.drawButton({ id = "tod" .. b[1], label = b[2], host = true, fn = function() VIS.setHour(b[1]) end }, x + (i - 1) * (bw + 6 * k), y, bw, k, math.max(8, fs - 2))
+                    end
+                end },
+                { t = "slider", k = "todScale", label = "Day length speed", min = 0.1, max = 10, step = 0.1, fmt = "x%.1f", host = true },
+                { t = "text", text = function() return "Game time: " .. (HUD.clock or "-") end },
+            } },
+        }
+
+    elseif id == "settings" then
+        return {
+            { title = "PROFILES", items = {
+                { t = "text", text = "Save your options under a name." },
+                M.fieldRow(function() return M.profName end, "Type a name (letters, numbers)...", "Save",
+                           function() SET.save(M.profName); M.profName = "" end),
+                M.listRows(function()
+                    local rows = {}
+                    for i, n in ipairs(SET.list()) do
+                        local delId = "del:" .. n
+                        rows[#rows + 1] = { label = n, active = (S.profile == n), right = (S.profile == n) and "ACTIVE" or nil, rcol = T.green,
+                            buttons = { { label = "Load", w = 72, fn = function() SET.load(n) end },
+                                        { label = SET.armed(delId) and "Sure?" or "Delete", w = 72, style = "danger",
+                                          fn = function() if SET.confirm(delId, os.clock()) then SET.delete(n) end end } } }
+                    end
+                    return rows
+                end, 8, "No profiles yet"),
+            } },
+            { title = "INTERFACE", items = {
+                { t = "slider", k = "menuSize", label = "Menu Scale", min = 9, max = 20, step = 1, fmt = "%d" },
+                { t = "toggle", k = "menuAnim", label = "Menu animations" },
+                { t = "toggle", k = "mouseMenu", label = "Mouse cursor in menu" },
+            } },
+            { title = "RESET", items = {
+                { t = "text", text = "Sets every option back to default." },
+                { t = "text", text = "Keybinds and saved profiles are kept." },
+                { t = "draw", h = function() return LH.BUTTON end, fn = function(x, y, w, k, fs)
+                    M.drawButton({ id = "reset", label = SET.armed("reset") and "Click again to reset" or "Reset to defaults",
+                                   style = "danger", fn = function() if SET.confirm("reset", os.clock()) then SET.reset() end end }, x, y, w, k, fs)
+                end },
+            } },
+        }
+    end
+    return {}
+end
+
+
+local function itemHeight(it)
+    if it.t == "toggle" then return LH.TOGGLE
+    elseif it.t == "slider" then return LH.SLIDER
+    elseif it.t == "seg" then
+        local opts = type(it.opts) == "function" and it.opts() or it.opts
+        return (it.label and LH.SEGLABEL or 0) + math.ceil(math.max(1, #opts) / it.cols) * LH.SEGROW + 4
+    elseif it.t == "chips" then return (it.label and LH.SEGLABEL or 0) + math.ceil(#it.items / it.cols) * LH.SEGROW + 4
+    elseif it.t == "button" then return LH.BUTTON
+    elseif it.t == "draw" then return it.h()
+    else return LH.TEXT end
+end
+
+local function cardHeight(c)
+    local h = LH.CARD_HEAD + LH.CARD_PAD
+    for _, it in ipairs(c.items) do h = h + itemHeight(it) end
+    return h
+end
+
+local function setValue(k, v)
+    S[k] = v
+    if k:sub(1, 3) == "esp" or k:find("Range$") then ESP.restart() elseif k:sub(1, 4) == "ore_" or k == "oreMax" then ESP.nextMerge = 0 end
+    saveSoon()
+end
+
+local function hostBlocked(it)
+    if it.host and not M.auth then toast("Host / solo only"); return true end
+    return false
+end
+
+local function focusable(x, y, w, h, adjust)
+    local list = G.focusNew
+    list[#list + 1] = { x = x, y = y, w = w, h = h, adjust = adjust }
+    return #list == M.focus
+end
+
+------------------------------------------------------------------------------
+-- Controls
+------------------------------------------------------------------------------
+local function drawFocus(x, y, w, h, k)
+    gRect(x - 4 * k, y - 2 * k, w + 8 * k, h + 4 * k, T.green, 0.09, 2 * k)
+    gRect(x - 4 * k, y - 2 * k, 2 * k, h + 4 * k, T.green, 1)
+end
+
+local function drawToggle(it, x, y, w, k, fs)
+    local h = LH.TOGGLE * k
+    local dis = it.host and not M.auth
+    local on = S[it.k] and true or false
+    local adjust = function() if not hostBlocked(it) then setValue(it.k, not S[it.k]) end end
+    if focusable(x, y, w, h, adjust) then drawFocus(x, y, w, h, k) end
+    local hv = hov(x, y, w, h)
+    gText(it.label, x, y + h * 0.5, dis and T.off or (hv and T.white or T.text), fs)
+    if dis then gText("HOST", x + w - 50 * k, y + h * 0.5, T.off, math.max(8, fs - 3), 1, 0.5, true) end
+    local tw, th = 36 * k, 18 * k
+    local tx, ty = x + w - tw, y + (h - th) * 0.5
+    local p = M.tween("tg" .. it.k, on and 1 or 0, 22)
+    gRect(tx, ty, tw, th, on and (dis and T.greenDk or T.green) or (hv and T.ctrlHov or T.ctrl), 1, 3 * k)
+    local kn = th - 6 * k
+    gRect(tx + 3 * k + p * (tw - kn - 6 * k), ty + 3 * k, kn, kn, on and T.field or T.knobOff, 1, 2 * k)
+    hit(x, y, w, h, adjust)
+end
+
+local function drawSlider(it, x, y, w, k, fs)
+    local h = LH.SLIDER * k
+    local dis = it.host and not M.auth
+    local v = S[it.k]
+    local adjust = function(dir)
+        if hostBlocked(it) or dir == 0 then return end
+        setValue(it.k, clamp(math.floor((v + dir * it.step) / it.step + 0.5) * it.step, it.min, it.max))
+    end
+    if focusable(x, y, w, h, adjust) then drawFocus(x, y, w, h, k) end
+    local hv = hov(x, y, w, h)
+    gText(it.label, x, y + 12 * k, dis and T.off or (hv and T.white or T.text), fs)
+    gText(string.format(it.fmt, it.scale100 and v * 100 or v), x + w, y + 12 * k, dis and T.off or T.green, fs, 1, 0.5, true)
+    local ty, th = y + 32 * k, (hv and 5 or 4) * k
+    local frac = M.tween("sl" .. it.k, clamp((v - it.min) / (it.max - it.min), 0, 1), 20)
+    gRect(x, ty, w, th, T.ctrl, 1)
+    gRect(x, ty, math.max(1, w * frac), th, dis and T.greenDk or T.green, 1)
+    local kw, kh = 6 * k, 14 * k
+    gRect(x + w * frac - kw * 0.5, ty + th * 0.5 - kh * 0.5, kw, kh, dis and T.off or T.white, 1, 1 * k)
+    hit(x - 6 * k, ty - 10 * k, w + 12 * k, th + 20 * k, function()
+        if hostBlocked(it) then return end
+        local f = clamp((Mouse.x - x) / w, 0, 1)
+        setValue(it.k, clamp(math.floor((it.min + f * (it.max - it.min)) / it.step + 0.5) * it.step, it.min, it.max))
+    end)
+end
+
+local function gCell(x, y, w, h, sel, hv, k, edgeCol)
+    gRect(x, y, w, h, sel and (edgeCol or T.green) or (hv and T.ctrlHov or T.cardEdge), 1, 2 * k)
+    gRect(x + 1, y + 1, w - 2, h - 2, sel and T.greenBg or (hv and T.ctrl or T.field), 1, 2 * k)
+end
+
+local function drawSeg(it, x, y, w, k, fs)
+    local opts = type(it.opts) == "function" and it.opts() or it.opts
+    local dis = it.host and not M.auth
+    local yy = y
+    if it.label then gText(it.label, x, yy + 11 * k, dis and T.off or T.text, fs); yy = yy + LH.SEGLABEL * k end
+    local cols, gap = it.cols, 6 * k
+    local bw = (w - gap * (cols - 1)) / cols
+    local bh = LH.SEGROW * k - 6 * k
+    local cur = 1
+    for i, o in ipairs(opts) do if o[1] == S[it.k] then cur = i end end
+    local adjust = function(dir)
+        if hostBlocked(it) then return end
+        local i = ((cur - 1 + (dir == 0 and 1 or dir)) % #opts) + 1
+        setValue(it.k, opts[i][1])
+    end
+    local totalH = math.ceil(#opts / cols) * LH.SEGROW * k
+    if focusable(x, yy, w, totalH, adjust) then drawFocus(x, yy, w, totalH - 6 * k, k) end
+    for i, o in ipairs(opts) do
+        local bx, by = x + ((i - 1) % cols) * (bw + gap), yy + math.floor((i - 1) / cols) * LH.SEGROW * k
+        local sel, hv = (i == cur), hov(bx, by, bw, bh)
+        gCell(bx, by, bw, bh, sel, hv, k)
+        gText(o[2], bx + bw * 0.5, by + bh * 0.5, o[3] or sel and T.green or (hv and T.text or T.dim), math.max(8, fs - 2), 0.5, 0.5, sel)
+        hit(bx, by, bw, bh, function() if not hostBlocked(it) then setValue(it.k, o[1]) end end)
+    end
+end
+
+local function drawChips(it, x, y, w, k, fs)
+    local yy = y
+    if it.label then gText(it.label, x, yy + 11 * k, T.text, fs); yy = yy + LH.SEGLABEL * k end
+    local cols, gap = it.cols, 6 * k
+    local bw = (w - gap * (cols - 1)) / cols
+    local bh = LH.SEGROW * k - 6 * k
+    for i, c in ipairs(it.items) do
+        local cx = x + ((i - 1) % cols) * (bw + gap)
+        local cy = yy + math.floor((i - 1) / cols) * LH.SEGROW * k
+        local on = S[c.k] and true or false
+        local hv = hov(cx, cy, bw, bh)
+        gRect(cx, cy, bw, bh, on and (c.col or T.green) or (hv and T.ctrlHov or T.cardEdge), 1, 2 * k)
+        gRect(cx + 1, cy + 1, bw - 2, bh - 2, hv and T.ctrl or T.field, 1, 2 * k)
+        gText(c.label, cx + bw * 0.5, cy + bh * 0.5, on and (c.col or T.green) or T.dim, math.max(8, fs - 2), 0.5, 0.5)
+        local flip = function() setValue(c.k, not S[c.k]) end
+        if focusable(cx, cy, bw, bh, flip) then drawFocus(cx, cy, bw, bh, k) end
+        hit(cx, cy, bw, bh, flip)
+    end
+end
+
+local function drawButton(it, x, y, w, k, fs)
+    local h = LH.BUTTON * k - 6 * k
+    local dis = (it.host and not M.auth) or it.disabled
+    local adjust = function(dir) if not hostBlocked(it) and not it.disabled and dir ~= -1 then it.fn() end end
+    if focusable(x, y, w, h, adjust) then drawFocus(x, y, w, h, k) end
+    local hv = hov(x, y, w, h) and not dis
+    local acc = dis and T.off or (it.style == "danger" and T.red or T.green)
+    local p = M.tween("bt" .. (it.id or it.label), hv and 1 or 0, 24)
+    if it.style == "solid" and not dis then
+        gRect(x, y, w, h, acc, 1, 2 * k)
+        gRect(x, y, w, h, T.white, 0.18 * p, 2 * k)
+        gText(it.label, x + w * 0.5, y + h * 0.5, T.field, fs, 0.5, 0.5, true)
+    else
+        gRect(x, y, w, h, acc, 1, 2 * k)
+        gRect(x + 1, y + 1, w - 2, h - 2, T.field, 1, 2 * k)
+        if p > 0.01 then gRect(x + 1, y + 1, w - 2, h - 2, acc, 0.16 * p, 2 * k) end
+        gText(it.label, x + w * 0.5, y + h * 0.5, acc, fs, 0.5, 0.5, true)
+    end
+    hit(x, y, w, h, function() adjust(0) end)
+end
+M.drawButton = drawButton
+
+local function drawItem(it, x, y, w, k, fs)
+    if it.t == "toggle" then drawToggle(it, x, y, w, k, fs)
+    elseif it.t == "slider" then drawSlider(it, x, y, w, k, fs)
+    elseif it.t == "seg" then drawSeg(it, x, y, w, k, fs)
+    elseif it.t == "chips" then drawChips(it, x, y, w, k, fs)
+    elseif it.t == "button" then drawButton(it, x, y, w, k, fs)
+    elseif it.t == "draw" then it.fn(x, y, w, k, fs)
+    else
+        local txt = type(it.text) == "function" and it.text() or it.text
+        gText(txt, x, y + LH.TEXT * k * 0.5, T.dim, math.max(8, fs - 1))
+    end
+end
+
+local function drawCard(c, x, y, w, h, k, fs)
+    gRect(x, y, w, h, T.cardEdge, 1, 3 * k)
+    gRect(x + 1, y + 1, w - 2, h - 2, T.card, 1, 3 * k)
+    gRect(x + 1, y + 1, w - 2, 2 * k, T.green, 0.85)
+    gText(c.title, x + 18 * k, y + 22 * k, T.text, math.max(8, fs - 1), 0, 0.5, true)
+    gRect(x + 18 * k, y + 36 * k, w - 36 * k, 1, T.cardEdge, 1)
+    local yy = y + LH.CARD_HEAD * k
+    for _, it in ipairs(c.items) do
+        drawItem(it, x + 18 * k, yy, w - 36 * k, k, fs)
+        yy = yy + itemHeight(it) * k
+    end
+end
+
+------------------------------------------------------------------------------
+-- Keybinds tab
+------------------------------------------------------------------------------
+local function keyLabel(name)
+    if name == nil or name == "" then return "None" end
+    local b = BINDKEYS[name]
+    return b and b.label or name
+end
+
+local function bindStateText(f)
+    if f.kind == "bool" then return S[f.id] and "ON" or "OFF", S[f.id] end
+    if f.kind == "action" then return "press", false end
+    if not isBound(f.id) then return "always", true end
+    local on = BIND.on[f.id] and true or false
+    return on and ("ON " .. string.format(f.fmt, S[f.id])) or "OFF", on
+end
+
+local function drawKeysTab(cx, cy, cw, ch, k, fs)
+    drawCard({ title = "KEYBINDS", items = {} }, cx, cy, cw, ch, k, fs)
+    local x = cx + 18 * k
+    local colKey, colMode, colState = x + 260 * k, x + 430 * k, cx + cw - 18 * k
+    local sfs = math.max(8, fs - 2)
+    gText("KEY", colKey, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
+    gText("MODE", colMode, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
+    gText("STATE", colState, cy + 21 * k, T.dim, sfs, 1, 0.5, true)
+    local rh = math.min(28 * k, (ch - 40 * k - 34 * k) / #BINDABLE)
+    local y = cy + 40 * k
+    for _, f in ipairs(BINDABLE) do
+        local cyy = y + rh * 0.5
+        local dis = f.host and not M.auth
+        gText(f.name .. (dis and "  (host)" or ""), x, cyy, dis and T.off or T.text, fs)
+        local kw, kh = 130 * k, rh - 7 * k
+        local ky = y + 3.5 * k
+        local capturing = (M.capture == f.id)
+        local startCapture = function() if M.capture == f.id then M.capture = nil else M.capture = f.id end end
+        local foc = focusable(colKey, ky, kw, kh, function(dir) if dir ~= -1 then startCapture() end end)
+        gCell(colKey, ky, kw, kh, capturing or foc, hov(colKey, ky, kw, kh), k)
+        local blink = (math.floor(os.clock() * 2) % 2 == 0)
+        local klbl = capturing and (blink and "Press a key..." or "") or keyLabel(S["key_" .. f.id])
+        gText(klbl, colKey + kw * 0.5, ky + kh * 0.5, capturing and T.green or (isBound(f.id) and T.text or T.off), sfs, 0.5, 0.5, isBound(f.id))
+        hit(colKey, ky, kw, kh, startCapture)
+        local mw = 70 * k
+        for i, lbl in ipairs({ "Toggle", "Hold" }) do
+            local bx = colMode + (i - 1) * (mw + 6 * k)
+            local sel = (S["kmode_" .. f.id] == i)
+            gCell(bx, ky, mw, kh, sel, hov(bx, ky, mw, kh), k)
+            gText(lbl, bx + mw * 0.5, ky + kh * 0.5, sel and T.green or T.dim, sfs, 0.5, 0.5)
+            hit(bx, ky, mw, kh, function() S["kmode_" .. f.id] = i; saveSoon() end)
+        end
+        focusable(colMode, ky, mw * 2 + 6 * k, kh, function() S["kmode_" .. f.id] = (S["kmode_" .. f.id] == 1) and 2 or 1; saveSoon() end)
+        local st, on = bindStateText(f)
+        gRect(colMode + mw * 2 + 22 * k, cyy - 3 * k, 6 * k, 6 * k, on and T.green or T.off, 1, 1 * k)
+        gText(st, colState, cyy, on and T.green or T.dim, sfs, 1, 0.5, true)
+        y = y + rh
+    end
+    gText("Click a KEY box, then press a key.  Backspace = clear,  Esc = cancel.  Keys work while the menu is closed.",
+          x, y + 12 * k, T.dim, math.max(8, fs - 3))
+    gText("Sliders with a key are only active while their key is ON; the slider sets the strength.",
+          x, y + 30 * k, T.dim, math.max(8, fs - 3))
+end
+
+
+------------------------------------------------------------------------------
+-- Window
+------------------------------------------------------------------------------
+local function renderMenu(now)
+    if not G.built then return end
+    now = now or os.clock()
+    M.dt = clamp(now - (M.lastNow or now), 0, 0.1)
+    M.lastNow = now
+    local vis
+    if M.open then
+        vis = M.ease(M.openT, 0.18, now)
+    elseif M.closeT and S.menuAnim and now - M.closeT < 0.10 then
+        vis = 1 - clamp((now - M.closeT) / 0.10, 0, 1)
+    else
+        if G.shown then hideGui() end
+        M.closeT = nil
+        return
+    end
+    if G.drag then G.wx, G.wy = Mouse.x - G.drag.dx, Mouse.y - G.drag.dy end
+    local k = S.menuSize / 13
+    local W, Hmax, side, head, foot = 960 * k, 820 * k, 184 * k, 74 * k, 34 * k
+    if not G.wx then G.wx, G.wy = 80, 80 end
+    local tabId = TABS[M.tab].id
+    local cards, wantH = nil, Hmax
+    if tabId ~= "keys" then
+        cards = cardsFor(tabId)
+        local col = { 0, 0 }
+        for _, c in ipairs(cards) do
+            local i = (col[1] <= col[2]) and 1 or 2
+            col[i] = col[i] + cardHeight(c) * k + 14 * k
+        end
+        wantH = clamp(head + 16 * k + math.max(col[1], col[2]) + foot + 16 * k, (92 + #TABS * 46 + 70) * k, Hmax)
+    end
+    local H = M.tween("winH", wantH, 16)
+    local x0, y0 = G.wx, G.wy + (1 - vis) * 14 * k
+    local fs = S.menuSize
+    local sfs = math.max(8, fs - 3)
+
+    M.win = { x0, y0, W, H }
+    gBegin()
+    G.alpha = vis
+    gRect(x0, y0, W, H, T.winEdge, 1, 3 * k)
+    gRect(x0 + 1, y0 + 1, W - 2, H - 2, T.winBg, 0.98, 3 * k)
+    gRect(x0 + 1, y0 + 1, side, H - 2, T.side, 1, 3 * k)
+    gRect(x0 + side, y0 + 1, 1, H - 2, T.cardEdge, 1)
+    gRect(x0 + 1, y0 + 1, W - 2, 2 * k, T.green, 1)
+
+    local lg = 34 * k
+    local lx, ly = x0 + 20 * k, y0 + 22 * k
+    gRect(lx, ly, lg, lg, T.green, 1, 2 * k)
+    gText("IC", lx + lg * 0.5, ly + lg * 0.5, T.field, fs, 0.5, 0.5, true)
+    gText("TRAINER", lx + lg + 12 * k, ly + 11 * k, T.text, fs, 0, 0.5, true)
+    gText("v" .. VERSION, lx + lg + 12 * k, ly + 26 * k, T.dim, sfs)
+
+    local ty0, tstep, th = y0 + 92 * k, 46 * k, 38 * k
+    local indY = M.tween("tabInd", ty0 + (M.tab - 1) * tstep, 20)
+    gRect(x0 + 12 * k, indY, side - 24 * k, th, T.greenBg, 1, 2 * k)
+    gRect(x0 + 12 * k, indY, 3 * k, th, T.green, 1)
+    for i, tab in ipairs(TABS) do
+        local ty = ty0 + (i - 1) * tstep
+        local active = (i == M.tab)
+        local hv = hov(x0, ty, side, th)
+        local hp = M.tween("tabHov" .. i, (hv and not active) and 1 or 0, 24)
+        if hp > 0.01 then gRect(x0 + 12 * k, ty, side - 24 * k, th, T.ctrl, 0.7 * hp, 2 * k) end
+        gText(tab.name, x0 + 30 * k + hp * 3 * k, ty + th * 0.5, active and T.green or (hv and T.text or T.dim), fs, 0, 0.5, active)
+        if focusable(x0, ty, side, th, function(dir) if dir == 0 then switchTab(i - M.tab) else switchTab(dir) end end) then
+            gRect(x0 + 12 * k, ty, side - 24 * k, th, T.green, 0.10, 2 * k)
+        end
+        hit(x0, ty, side, th, function() switchTab(i - M.tab) end)
+    end
+
+    local my = y0 + H - 58 * k
+    gRect(x0 + 12 * k, my, side - 24 * k, 40 * k, T.card, 1, 2 * k)
+    gRect(x0 + 24 * k, my + 17 * k, 6 * k, 6 * k, M.auth and T.green or T.warn, 1, 1 * k)
+    gText(M.auth and "Host / Solo" or "Client", x0 + 38 * k, my + 13 * k, M.auth and T.green or T.warn, sfs + 1, 0, 0.5, true)
+    gText(M.auth and "all features" or "host-only features off", x0 + 38 * k, my + 28 * k, T.dim, math.max(7, sfs - 1))
+
+    local hx0 = x0 + side + 26 * k
+    gText(TABS[M.tab].name, hx0, y0 + 32 * k, T.text, fs + 8, 0, 0.5, true)
+    gText(TABS[M.tab].title, hx0, y0 + 56 * k, T.dim, sfs + 1)
+    if S.profile ~= "" then
+        local pw, ph = 190 * k, 26 * k
+        local px, py = x0 + W - pw - 24 * k, y0 + 24 * k
+        local phv = hov(px, py, pw, ph)
+        gCell(px, py, pw, ph, false, phv, k)
+        gText("Profile: " .. S.profile, px + pw * 0.5, py + ph * 0.5, phv and T.text or T.dim, sfs + 1, 0.5, 0.5)
+        hit(px, py, pw, ph, function() switchTab(#TABS - M.tab) end)
+    end
+    gRect(x0 + side + 1, y0 + head, W - side - 2, 1, T.cardEdge, 1)
+    hit(x0 + side, y0, W - side - 240 * k, head, function() G.drag = { dx = Mouse.x - G.wx, dy = Mouse.y - G.wy } end)
+
+    local tv = M.ease(M.tabT, 0.20, now)
+    G.alpha = vis * tv
+    local cx, cy = x0 + side + 22 * k + (1 - tv) * 12 * k, y0 + head + 16 * k
+    local cw, ch = W - side - 44 * k, H - head - foot - 30 * k
+    if tabId == "keys" then
+        drawKeysTab(cx, cy, cw, ch, k, fs)
+    else
+        local gap = 14 * k
+        local colW = (cw - gap) / 2
+        local colY = { cy, cy }
+        for _, c in ipairs(cards) do
+            local h = cardHeight(c) * k
+            local i = (colY[1] <= colY[2]) and 1 or 2
+            drawCard(c, cx + (i - 1) * (colW + gap), colY[i], colW, h, k, fs)
+            colY[i] = colY[i] + h + gap
+        end
+    end
+    G.alpha = vis
+
+    local fy = y0 + H - foot
+    gRect(x0 + side + 1, fy, W - side - 2, 1, T.cardEdge, 1)
+    local fmid = fy + foot * 0.5
+    local rx, rw = x0 + side + 22 * k, 130 * k
+    local rhv = hov(rx, fy + 4 * k, rw, foot - 8 * k)
+    gText("Reload trainer", rx, fmid, rhv and T.green or T.dim, sfs, 0, 0.5, true)
+    hit(rx, fy + 4 * k, rw, foot - 8 * k, function() reloadTrainer() end)
+    local right = G.drag and "Click to place the window" or
+        string.format("FPS %d   |   trainer %.1f ms   |   INSERT to hide   |   drag the header to move", math.floor(G.fps + 0.5), UI.profMs or 0)
+    gText(right, x0 + W - 22 * k, fmid, T.dim, sfs, 1, 0.5)
+
+    gEnd()
+    G.alpha = 1
+    G.shown = true
+end
+
+local function onMenuClick()
+    if not M.open then return end
+    if G.drag then G.drag = nil; saveSoon(); return end
+    if UI.hbClick and UI.hbClick() then return end
+    for i = #G.hits, 1, -1 do
+        local h = G.hits[i]
+        if inRect(Mouse.x, Mouse.y, h.x, h.y, h.w, h.h) then
+            local ok, err = pcall(h.fn, 0)
+            if not ok then logErr("click", err) end
+            return
+        end
+    end
+end
+
+
+------------------------------------------------------------------------------
+-- Input (key callbacks only change Lua state or queue game-thread work)
+------------------------------------------------------------------------------
+local function restoreGameInput(pc)
+    local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+    if M.prevCursor then
+        pcall(function() wbl:SetInputMode_GameAndUIEx(pc, nil, 0, false, false) end)
+        pcall(function() pc.bShowMouseCursor = true end)
+    else
+        pcall(function() wbl:SetInputMode_GameOnly(pc, false) end)
+        pcall(function() pc.bShowMouseCursor = false end)
+    end
+    M.prevCursor = false
+end
+
+local function applyMenuInput(open)
+    onGameThread(function()
+        local pc = getPC()
+        if not pc then return end
+        pcall(function() pc:SetIgnoreMoveInput(open) end)
+        pcall(function() pc:SetIgnoreLookInput(open) end)
+        if open then
+            local ok, cur = pcall(function() return pc.bShowMouseCursor end)
+            M.prevCursor = ok and cur == true
+            if S.mouseMenu then
+                pcall(function() StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary"):SetInputMode_UIOnlyEx(pc, nil, 0, false) end)
+                pcall(function() pc.bShowMouseCursor = true end)
+            end
+        else
+            restoreGameInput(pc)
+        end
+    end)
+end
+
+function toggleMenu()
+    M.open = not M.open
+    if M.open then M.openT, M.closeT = os.clock(), nil else M.closeT = os.clock() end
+    FC.menuOpen = M.open
+    M.capture, G.drag = nil, nil
+    applyMenuInput(M.open)
+end
+
+function switchTab(d)
+    M.capture = nil
+    if d ~= 0 then M.tabT = os.clock() end
+    M.tab = ((M.tab - 1 + d) % #TABS) + 1
+    M.focus = 0
+end
+
+local function keyMove(d) if M.open then M.keyQ[#M.keyQ + 1] = { move = d } end end
+local function keyAdjust(dir) if M.open then M.keyQ[#M.keyQ + 1] = { adjust = dir } end end
+
+local function processKeys()
+    if #M.keyQ == 0 then return end
+    local q = M.keyQ
+    M.keyQ = {}
+    for _, a in ipairs(q) do
+        local n = #G.focus
+        if a.move then
+            if n > 0 then M.focus = clamp(M.focus + a.move, 1, n) end
+        elseif a.adjust then
+            local f = G.focus[M.focus]
+            if f then
+                local ok, err = pcall(f.adjust, a.adjust)
+                if not ok then logErr("key adjust", err) end
+            end
+        end
+    end
+end
+
+-- text fields: profile name (Settings), waypoint name (Navigation)
+local function typeChar(ch)
+    if not M.open then return end
+    local tid = TABS[M.tab].id
+    local field = (tid == "settings" and "profName") or (tid == "nav" and "markName") or nil
+    if not field then return end
+    local v = M[field]
+    if ch == "\b" then v = v:sub(1, -2)
+    elseif ch == "\127" then v = ""
+    elseif ch == "\n" then
+        if field == "profName" then if v ~= "" then SET.save(v) end
+        else local n = v; onGameThread(function() WP.add(n) end) end
+        v = ""
+    elseif #v < 24 and not (ch == " " and v == "") then v = v .. (#v == 0 and ch:upper() or ch) end
+    M[field] = v
+end
+
+local keyHandlers = {}
+
+local function captureKey(name)
+    local id = M.capture
+    M.capture = nil
+    if name == "ESCAPE" then return end
+    if name == "BACKSPACE" or name == "DEL" then
+        S["key_" .. id] = ""; BIND.on[id] = nil
+        toast(BINDABLE_BY_ID[id].name .. ": key cleared")
+    elseif BINDKEYS[name] then
+        S["key_" .. id] = name; BIND.on[id] = nil
+        toast(BINDABLE_BY_ID[id].name .. " -> " .. BINDKEYS[name].label)
+    else
+        toast("That key can't be bound"); return
+    end
+    saveSoon()
+end
+
+local function fireToggles(name)
+    local msgs = {}
+    for _, f in ipairs(BINDABLE) do
+        if S["key_" .. f.id] == name and S["kmode_" .. f.id] == 1 then
+            local on
+            if f.kind == "action" then
+                if f.id == "fcTeleport" then FC.tpReq = true end
+                if f.id == "tpBack" then FC.backReq = true end
+                if f.id == "addMark" then onGameThread(function() WP.add("") end) end
+                if f.id == "sortInv" then withPawn(PM.sort) end
+            elseif f.kind == "bool" then
+                setValue(f.id, not S[f.id]); on = S[f.id]
+            else
+                BIND.on[f.id] = not BIND.on[f.id]; on = BIND.on[f.id]
+            end
+            if f.kind ~= "action" then
+                msgs[#msgs + 1] = f.name .. (on and " ON" or " OFF") .. ((f.host and not M.auth) and " (host only)" or "")
+            end
+        end
+    end
+    if #msgs > 0 then toast(table.concat(msgs, "   ")) end
+end
+
+local function dispatchKey(name)
+    if M.capture and name ~= "LEFT_MOUSE_BUTTON" then captureKey(name); return end
+    if not M.open and BINDKEYS[name] then fireToggles(name) end
+    for _, fn in ipairs(keyHandlers[name] or {}) do
+        local ok, err = pcall(fn)
+        if not ok then logErr("key " .. name, err) end
+    end
+end
+
+local function bind(keyName, fn)
+    if keyHandlers[keyName] == nil then
+        local kk = Key and Key[keyName]
+        if kk == nil then log("key %s not available, binding skipped", tostring(keyName)); return end
+        keyHandlers[keyName] = {}
+        RegisterKeyBind(kk, function()
+            local ok, err = pcall(dispatchKey, keyName)
+            if not ok then logErr("dispatch " .. keyName, err) end
+        end)
+    end
+    if fn then table.insert(keyHandlers[keyName], fn) end
+end
+
+bind(KEYS.menu, function() if not M.capture then toggleMenu() end end)
+bind(KEYS.menuAlt, function() if not M.capture then toggleMenu() end end)
+bind("UP_ARROW", function() keyMove(-1) end)
+bind("DOWN_ARROW", function() keyMove(1) end)
+bind("PAGE_UP", function() keyMove(-5) end)
+bind("PAGE_DOWN", function() keyMove(5) end)
+bind("LEFT_ARROW", function() keyAdjust(-1) end)
+bind("RIGHT_ARROW", function() keyAdjust(1) end)
+bind("RETURN", function()
+    local tid = M.open and TABS[M.tab].id
+    if (tid == "settings" and M.profName ~= "") or (tid == "nav" and M.markName ~= "") then typeChar("\n") else keyAdjust(0) end
+end)
+bind("LEFT_MOUSE_BUTTON", function() if M.open then M.click = true end end)
+bind("BACKSPACE", function() typeChar("\b") end)
+bind("DEL", function() typeChar("\127") end)
+bind("ESCAPE")
+for c = string.byte("A"), string.byte("Z") do local ch = string.char(c); bind(ch, function() typeChar(ch:lower()) end) end
+for i, w in ipairs({ "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE" }) do
+    bind(w, function() typeChar(tostring(i - 1)) end)
+end
+bind("SPACE", function() typeChar(" ") end)
+for name in pairs(BINDKEYS) do bind(name) end
+
+-- Hold mode: ask the game every frame whether the key is held
+local function pollHoldKeys(pc)
+    if M.open or not pc then return end
+    for _, f in ipairs(BINDABLE) do
+        local kn = S["key_" .. f.id]
+        if kn ~= "" and S["kmode_" .. f.id] == 2 and f.kind ~= "action" and BINDKEYS[kn] then
+            local ok, down = pcall(function() return pc:IsInputKeyDown({ KeyName = FName(BINDKEYS[kn].fkey) }) end)
+            down = ok and down == true
+            if BIND.down[f.id] ~= down then
+                BIND.down[f.id] = down
+                if f.kind == "bool" then setValue(f.id, down) else BIND.on[f.id] = down end
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Main loop
+------------------------------------------------------------------------------
+local session = { pawnAddr = nil, since = 0, lastEsp = 0, lastFrameT = nil }
+
+-- pawn swap inside one world (respawn). oldPawn = the previous pawn, only when it is still alive.
+local function resetWorldState(oldPawn)
+    ESP.forget()
+    if oldPawn then pcall(PM.restore, oldPawn) end
+    PM.f = {}
+    HUD.reset()
+    for _, f in ipairs(VIS.FX) do VIS.off_[f] = nil end          -- parts of the old pawn; fog and clouds stay remembered
+    FC.cam, FC.loc = nil, nil
+    S.freecam = false
+    if UI.alive() then UI.hideWorld() end
+end
+
+local function menuFrame(pc, now)
+    if M.open and pc then
+        local ok, p = pcall(function() return wll():GetMousePositionOnViewport(pc) end)
+        if ok and p and p.X then Mouse.x, Mouse.y = p.X * (UI.mk or 1), p.Y * (UI.mk or 1) end
+    end
+    if M.click then M.click = false; onMenuClick() end
+    processKeys()
+    renderMenu(now)
+end
+
+function UI.coordDraw()
+    if not (S.freecam and FC.loc and Cam.w) then
+        if UI.coordLabel then hideEl(UI.coordLabel) end
+        return
+    end
+    if not UI.coordLabel then UI.coordLabel = newLabel(13, 0, Z.hud) end
+    setLabel(UI.coordLabel, string.format("FREECAM  %.0f, %.0f, %.0f m", FC.loc.X / 100, FC.loc.Y / 100, FC.loc.Z / 100), T.green, Cam.w * 0.5 / (Cam.scale or 1), 24)
+end
+
+UI.prof, UI.profFrames, UI.profAt, UI.profMs = {}, 0, nil, 0
+function UI.timed(name, fn, ...)
+    local t0 = os.clock()
+    local ok, err = pcall(fn, ...)
+    local dt = os.clock() - t0
+    UI.prof[name] = (UI.prof[name] or 0) + dt
+    UI.profWorst = UI.profWorst or {}
+    if dt > (UI.profWorst[name] or 0) then UI.profWorst[name] = dt end
+    UI.frameMs = (UI.frameMs or 0) + dt
+    if not ok then logErr(name, err) end
+end
+function UI.profFrame(now)
+    UI.profFrames = UI.profFrames + 1
+    if (UI.frameMs or 0) > (UI.worstMs or 0) then UI.worstMs = UI.frameMs end
+    UI.frameMs = 0
+    UI.profAt = UI.profAt or now
+    if now - UI.profAt < 10 then return end
+    local list, total = {}, 0
+    for k, v in pairs(UI.prof) do
+        local ms = v * 1000 / UI.profFrames
+        total = total + ms
+        list[#list + 1] = { k, ms }
+    end
+    table.sort(list, function(a, b) return a[2] > b[2] end)
+    local parts = {}
+    for i = 1, math.min(6, #list) do parts[#parts + 1] = string.format("%s %.2f", list[i][1], list[i][2]) end
+    local wl = {}
+    for k, v in pairs(UI.profWorst or {}) do wl[#wl + 1] = { k, v * 1000 } end
+    table.sort(wl, function(a, b) return a[2] > b[2] end)
+    local wp = {}
+    for i = 1, math.min(3, #wl) do wp[#wp + 1] = string.format("%s %.1f", wl[i][1], wl[i][2]) end
+    log("perf: trainer %.2f ms/frame (worst frame %.2f ms: %s) over %d frames | %s", total, (UI.worstMs or 0) * 1000,
+        table.concat(wp, ", "), UI.profFrames, table.concat(parts, ", "))
+    UI.profWorst = {}
+    UI.worstMs = 0
+    UI.profMs = total
+    UI.prof, UI.profFrames, UI.profAt = {}, 0, now
+end
+
+-- World change. Runs inside the engine's LoadMap, where the old world's objects may already be
+-- half destroyed, and pcall can't catch a native crash. So: NO game call in here, not even
+-- IsValid. Only drop every reference to an object of the old world.
+function UI.onMapChange(why)
+    log("world change (%s): old references dropped, trainer paused", tostring(why or "?"))
+    UI.mapLoadAt, UI.mapArm, UI.leaving = os.clock(), true, nil
+    cache.pc = nil
+    UI.dropQueue()
+    session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
+    ESP.forget()
+    ESP.pnames, ESP.mem = {}, {}
+    INS.forget()
+    FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
+    S.freecam = false
+    PM.f = {}
+    VIS.forget()
+    HUD.reset()
+    HUD.logged, HUD.clock, HUD.box = nil, nil, nil
+    WP.key, WP.keyAt, WP.title = nil, 0, "?"
+    M.open, M.closeT, M.click, M.capture, M.prevCursor = false, nil, false, nil, false
+    UI.ready = false
+    UI.host, UI.tree, UI.root, UI.canvas, UI.toast, UI.coordLabel, UI.hud = nil, nil, nil, nil, nil, nil, nil
+    UI.allText, UI.bgBrush, UI.textKey, UI.canvasW, UI.mk, UI.measKey = {}, nil, nil, nil, nil, nil
+    UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
+    GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
+    G.built, G.shown, G.drag, G.hits = false, false, nil, {}
+end
+pcall(function()
+    if type(RegisterLoadMapPreHook) == "function" then RegisterLoadMapPreHook(function() pcall(UI.onMapChange, "LoadMap") end) end
+end)
+
+-- The game's own "back to the station" call: pause before the world is taken down. If the world
+-- is still the same after CFG.LEAVE_SEC (leaving failed), the trainer carries on.
+function UI.hookLeave()
+    if type(RegisterHook) ~= "function" then return end
+    for _, path in ipairs({ "/Script/Icarus.IcarusPlayerControllerSurvival:MapTravelBackToHab" }) do
+        local ok, err = pcall(RegisterHook, path, function()
+            if not UI.leaving then log("leaving the world (%s): trainer paused", path:match(":(.+)$")) end
+            UI.leaving = os.clock()
+        end)
+        if not ok then log("hook %s failed: %s", path, tostring(err)) end
+    end
+end
+UI.hookLeave()
+
+
+-- actor already marked for destruction (still "valid", but game calls on it are not safe)
+function UI.dying(a)
+    local ok, d = pcall(function() return a.bActorIsBeingDestroyed end)
+    return ok and (d == true or d == 1)
+end
+
+local function gameTick()
+    local now = os.clock()
+    -- a blocking load can take longer than the pause itself: count from the first frame after it
+    if UI.mapArm then UI.mapArm, UI.mapLoadAt = false, now end
+    if UI.mapLoadAt then
+        if now - UI.mapLoadAt < 3 then return end
+        UI.mapLoadAt = nil
+        log("trainer resumed after the world change")
+    end
+    if UI.leaving then
+        if now - UI.leaving < CFG.LEAVE_SEC then return end
+        UI.leaving = nil
+        log("still in the same world, trainer resumed")
+    end
+
+    local pc = getPC()
+    if pc and UI.dying(pc) then pc = nil end
+    if pc then                                   -- the controller's level: a new one = a new world, even without the LoadMap hook
+        local okL, lv = pcall(function() return addr(pc:GetOuter()) end)
+        if okL and lv then
+            if session.level and session.level ~= lv then UI.onMapChange("new level"); return end
+            session.level = lv
+        end
+    end
+    if session.lastFrameT and now > session.lastFrameT then G.fps = G.fps * 0.95 + (1 / (now - session.lastFrameT)) * 0.05 end
+    session.lastFrameT = now
+
+    if #queue > 0 then
+        local q = queue
+        queue = {}
+        for _, fn in ipairs(q) do
+            local ok, err = pcall(fn)
+            if not ok then logErr("queued", err) end
+        end
+    end
+    if SET.saveDue and now >= SET.saveDue then SET.saveDue = nil; pcall(saveSettings) end
+
+    local pawn = pc and getPawn(pc) or nil
+    if pawn and UI.dying(pawn) then pawn = nil end
+    local pa = pawn and addr(pawn) or nil
+    if pa ~= session.pawnAddr then
+        session.pawnAddr, session.since = pa, now
+        if pa then
+            -- give the old pawn its values back only if it was just swapped out and is alive
+            local old = session.oldPawn
+            local swapped = old and pa ~= session.oldAddr and now - (session.lostAt or now) < 2
+            if pa ~= session.oldAddr or not old then
+                resetWorldState(swapped and valid(old) and not UI.dying(old) and old or nil)
+            end
+            session.oldPawn, session.oldAddr, session.lostAt, session.hideAt = pawn, pa, nil, nil
+            log("new player pawn, waiting %ds before starting", CFG.GRACE_SEC)
+        else                                     -- dead, loading or leaving: only stop, no calls on the old pawn
+            HUD.reset()
+            ESP.forget()
+            FC.cam, FC.loc, S.freecam = nil, nil, false
+            session.lostAt, session.hideAt = now, now + 0.5
+            log("no player pawn (menu / loading)")
+        end
+    end
+    if not pawn or (now - session.since) < CFG.GRACE_SEC then
+        if session.hideAt and pc and now >= session.hideAt then
+            session.hideAt = nil
+            if UI.alive() then UI.hideWorld() end
+        end
+        if pc and UI.alive() and (M.open or G.shown) then pcall(menuFrame, pc, now) end
+        return
+    end
+
+    -- the in-game HUD is the "really playing" signal: nothing is changed before it exists
+    if not UI.alive() then
+        UI.ready = false
+        if now >= UI.nextTry then
+            UI.nextTry = now + 3
+            local ok, res, msg = pcall(UI.build)
+            if not ok then logErr("overlay", res)
+            elseif not res and msg ~= UI.failMsg then UI.failMsg = msg; log("overlay: %s", msg) end
+        end
+        if not UI.ready then return end
+    end
+
+    M.auth = hasAuth(pawn)
+    UI.timed("holdKeys", pollHoldKeys, pc)
+    UI.timed("player", PM.tick, pawn, now, M.auth)
+    UI.timed("world", VIS.tick, pc, pawn, now, M.auth)
+    UI.timed("prospect", WP.world, pc, now)
+    UI.timed("measure", UI.measure, pc)
+    UI.timed("freecam", FC.tick, pc, pawn, now)
+    UI.applyTextSize()
+
+    UI.timed("esp.scan", ESP.step, pc, pawn, now)
+    UI.timed("esp.far", INS.tick, pc, now)
+    ESP.statLog(now)
+    if S.espFps == 0 or now - session.lastEsp >= (1 / S.espFps) - 0.0005 then
+        session.lastEsp = now
+        Cam.ok = false
+        pcall(Cam.update, pc)
+        UI.timed("esp.draw", ESP.draw, now)
+        UI.timed("marks", WP.draw)
+        UI.timed("coords", UI.coordDraw)
+    end
+    UI.timed("info", HUD.tick, pc, pawn, now)
+
+    if M.open or G.shown then
+        local ok, err = pcall(menuFrame, pc, now)
+        if not ok then logErr("menu", err) end
+    end
+    UI.profFrame(now)
+
+    local TT = UI.toast
+    if pendingToast then
+        TT.tb:SetText(FText(pendingToast))
+        TT.tb:SetColorAndOpacity(color(1, 0.75, 0.35, 1))
+        TT.until_ = now + 3
+        pendingToast = nil
+        showEl(TT)
+    elseif TT.shown and now > TT.until_ then
+        hideEl(TT)
+    end
+end
+
+local function safeTick()
+    local ok, err = pcall(gameTick)
+    if not ok then logErr("tick", err) end
+end
+
+if type(LoopInGameThreadAfterFrames) == "function" and EngineTickAvailable ~= false then
+    local ok, err = pcall(function() FRAME.handle = LoopInGameThreadAfterFrames(1, safeTick) end)
+    FRAME.hook = ok
+    if not ok then log("LoopInGameThreadAfterFrames failed: %s", tostring(err)) end
+end
+if not FRAME.hook then
+    local busy, busySince = false, 0
+    LoopAsync(CFG.FALLBACK_MS, function()
+        local now = os.clock()
+        if busy and now - busySince > 2 then busy = false end
+        if not busy then
+            busy, busySince = true, now
+            ExecuteInGameThread(function() safeTick(); busy = false end)
+        end
+        return false
+    end)
+end
+
+-- Safe self-reload: undo our changes, stop our loop first, then restart only this mod
+reloadTrainer = function()
+    log("reloading trainer...")
+    saveSettings()
+    local pc = getPC()
+    if M.open and pc then
+        pcall(function() pc:SetIgnoreMoveInput(false) end)
+        pcall(function() pc:SetIgnoreLookInput(false) end)
+        restoreGameInput(pc)
+    end
+    M.open = false
+    local pawn = getPawn(pc)
+    S.freecam = false
+    if pc and pawn then pcall(FC.stop, pc, pawn) end
+    if pawn then pcall(PM.restore, pawn) end
+    if pc and pawn then pcall(VIS.restore, pc, pawn) end
+    pcall(UI.hideWorld)
+    pcall(hideGui)
+    pcall(function() UI.root:RemoveChild(UI.canvas) end)
+    UI.ready = false
+    if FRAME.handle and type(CancelDelayedAction) == "function" then pcall(CancelDelayedAction, FRAME.handle) end
+    if type(ClearAllDelayedActions) == "function" then pcall(ClearAllDelayedActions) end
+    FRAME.handle = nil
+    if type(RestartCurrentMod) == "function" then RestartCurrentMod()
+    else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
+end
+
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.INS, ICT_TEST.HUD, ICT_TEST.FC = ESP, S, INS, HUD, FC end   -- mock tests only
+log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

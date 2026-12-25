@@ -1,0 +1,41 @@
+-- Empty object properties: lua5.4 tests/null_test.lua
+-- UE4SS returns an object around null for them. One call on it (other than IsValid) crashes the game.
+local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
+local passed, E = 0, nil
+local function check(c, msg)
+    if not c then
+        for i = math.max(1, #E.logs - 8), #E.logs do io.write(E.logs[i]) end
+        error("FAIL: " .. msg, 2)
+    end
+    passed = passed + 1
+end
+local ON = "menuAnim = false\nkeepOxygen = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\n"
+    .. "espCorpse = true\nplrLine = true\nkey_sortInv = F9\nkey_addMark = F10\nkey_freecam = F11\nkey_fcTeleport = F12\n"
+local function world() E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"; E.setup() end
+local function run()
+    E.load(HERE .. "/out/run_null/IcarusTrainer/", ON); E.tick(330)
+    for _, k in ipairs({ "F9", "F10", "F11", "F12" }) do E.press(k); E.tick(15) end
+    E.press("INS"); E.tick(5); E.press("INS"); E.tick(5)
+end
+local props, seen = {}, {}
+local function each(fn)
+    for _, o in ipairs(E.all) do
+        local cls = o.__class
+        for k, v in pairs(o) do
+            if type(k) == "string" and k:match("^[A-Z]") and type(v) == "table" and rawget(v, "__class") then fn(o, k, cls .. "." .. k) end
+        end
+    end
+end
+world()
+each(function(_, _, id) if not seen[id] then seen[id] = true; props[#props + 1] = id end end)
+table.sort(props)
+check(#props >= 25, "only " .. #props .. " object properties found")
+for _, id in ipairs(props) do
+    world()
+    local todo = {}
+    each(function(o, k, i) if i == id then todo[#todo + 1] = { o, k } end end)
+    for _, t in ipairs(todo) do t[1][t[2]] = E.null(id) end
+    run()
+    check(#E.touched == 0, id .. ": " .. #E.touched .. " uses of an empty object, first: " .. tostring(E.touched[1]))
+end
+io.write(string.format("ALL %d EMPTY-OBJECT CHECKS PASSED (%d properties)\n", passed, #props))

@@ -1,0 +1,105 @@
+-- Leaving a world: lua5.4 tests/teardown_test.lua
+-- After a world is freed the trainer must not read, write or call any of its objects.
+local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
+local ON = "menuAnim = false\nkeepOxygen = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nespCorpse = true\nplrLine = true\n"
+local passed = 0
+local E
+local function check(c, msg)
+    if not c then
+        for i = math.max(1, #E.logs - 12), #E.logs do io.write(E.logs[i]) end
+        error("FAIL: " .. msg, 2)
+    end
+    passed = passed + 1
+end
+local function start(noHook, ticks)
+    E = dofile(HERE .. "/mock.lua")
+    E.src = HERE .. "/../trainer/IcarusTrainer/"
+    if noHook then RegisterLoadMapPreHook = nil end
+    E.setup()
+    E.load(HERE .. "/out/run_td/IcarusTrainer/", ON)
+    E.tick(ticks or 400)
+end
+local function active(msg)
+    check(E.mv.MaxWalkSpeed == 600 and E.me.InteractionTraceDistance == 900 and E.me.CustomTimeDilation == 2
+        and not E.sky.ExponentialHeightFog.bVisible and E.tod.TimeScale == 3 and E.pc.fov == 100 and E.st.OxygenLevel == 1000, msg)
+end
+local function count(pat) local n = 0; for _, l in ipairs(E.logs) do if l:find(pat) then n = n + 1 end end return n end
+local function untouched(msg) check(#E.touched == 0, msg .. ": " .. #E.touched .. " touches, first: " .. tostring(E.touched[1])) end
+local function station() E.setup(); E.pc.__class = "BP_IcarusPlayerControllerSpace_C" end
+
+-- 1. LoadMap hook, everything already freed when it runs, at many points of the scans, menu open or not
+for _, ticks in ipairs({ 400, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 163, 171, 183, 199, 211 }) do
+    start(false, ticks)
+    if ticks == 400 then active("features not active before leaving") end
+    if ticks % 2 == 0 then E.press("INS"); E.tick(1) end
+    E.freeWorld(); E.hooks.loadmap()
+    untouched("inside LoadMap after " .. ticks)
+    station(); E.t = E.t + 12; E.tick(200)
+    untouched("station after " .. ticks)
+    check(count("overlay attached") == 1, "overlay attached on the station")
+    check(E.mv.MaxWalkSpeed == 400 and E.sky.ExponentialHeightFog.bVisible and E.pc.fov == nil, "values changed on the station")
+end
+E.freeWorld(); E.hooks.loadmap(); E.setup(); E.t = E.t + 12; E.tick(500)
+untouched("second world")
+check(count("overlay attached") == 2, "overlay not back in the next world")
+active("features not back in the next world")
+
+-- 2. no LoadMap hook: the controller's level tells
+start(true)
+E.byClass.PlayerController = {}; E.pc.IsValid = function() return false end
+E.tick(5); E.setup(); E.tick(3)
+check(E.logHas("no player pawn"), "pawn loss not noticed")
+check(E.logHas("world change %(new level%)"), "new level not noticed")
+E.tick(500)
+check(count("overlay attached") == 2, "overlay not back (no hook)")
+active("features not back (no hook)")
+
+-- 3. pawn marked for destruction: nothing written to it
+start()
+E.me.bActorIsBeingDestroyed = true
+E.mv.MaxWalkSpeed = 111; E.st.OxygenLevel = 5; E.tick(60)
+check(E.mv.MaxWalkSpeed == 111 and E.st.OxygenLevel == 5, "writes on a dying pawn")
+
+-- 4. the game's leave call pauses at once; same world after 15 s = carry on
+start()
+E.hooks["/Script/Icarus.IcarusPlayerControllerSurvival:MapTravelBackToHab"]()
+E.st.OxygenLevel = 5; E.tick(100); check(E.st.OxygenLevel == 5, "not paused while leaving")
+E.tick(250); check(E.st.OxygenLevel == 1000, "did not carry on")
+
+-- 5. respawn: new pawn in the same world, the old one is alive and gets its values back
+start()
+do
+    local old, oldMv, first = E.me, E.mv, E
+    local function clone(o, over) local f = {}; for k, v in pairs(o) do if k ~= "__calls" and k ~= "IsValid" and k ~= "GetAddress" and k ~= "GetClass" then f[k] = v end end
+        for k, v in pairs(over) do f[k] = v end; return E.U(f, o.__class) end
+    local mv2 = clone(oldMv, { MaxWalkSpeed = 400, JumpZVelocity = 420 })
+    local me2 = clone(old, { CharacterMovement = mv2, CustomTimeDilation = 1.0, InteractionTraceDistance = 300 })
+    E.pc.Pawn, E.byClass.IcarusPlayerCharacter = me2, { me2, E.friend }
+    E.tick(1)
+    check(oldMv.MaxWalkSpeed == 400 and old.InteractionTraceDistance == 300 and old.CustomTimeDilation == 1, "old pawn keeps multiplied values")
+    E.tick(200)
+    check(mv2.MaxWalkSpeed == 600 and me2.InteractionTraceDistance == 900, "new pawn: " .. mv2.MaxWalkSpeed .. " " .. me2.InteractionTraceDistance)
+    E.press("INS"); E.tick(3); E.clickText("^World$"); E.tick(3)
+    local w = E.find("^No fog"); E.click(w.slotRef.pos.X + 2, w.slotRef.pos.Y); E.tick(30)
+    check(E.sky.ExponentialHeightFog.bVisible, "fog lost after a respawn")
+end
+
+-- 6. mod restarted without a clean-up (UE4SS hot reload): multiplied values must not be multiplied again
+start()
+do
+    local shared, me, mv = E.shared, E.me, E.mv
+    ModRef = { GetSharedVariable = function(_, n) return shared[n] end, SetSharedVariable = function(_, n, v) shared[n] = v end }
+    dofile(HERE .. "/out/run_td/IcarusTrainer/Scripts/main.lua"); E.tick(200)
+    check(mv.MaxWalkSpeed == 600 and me.InteractionTraceDistance == 900 and E.tod.TimeScale == 3, "multiplied twice: " .. mv.MaxWalkSpeed .. " " .. me.InteractionTraceDistance .. " " .. E.tod.TimeScale)
+end
+
+-- 7. HUD root is a scale box: canvas goes inside, positions follow the canvas size
+E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"
+E.rootClass, E.canvasSize = "ScaleBox", { X = 1280, Y = 720 }
+E.setup(); E.load(HERE .. "/out/run_td/IcarusTrainer/", "menuAnim = false\n"); E.tick(400)
+check(E.logHas("overlay attached to UMG_UserInterface_C %(root Overlay%)") and E.logHas("factor 0.667"), "scaled root")
+do
+    local w = E.find("Exotics")       -- 300 m ahead, 30 m left: centre - 0.1 * half width
+    check(math.abs(w.slotRef.pos.X - (640 - 64)) < 2, "label not on the scaled canvas: " .. w.slotRef.pos.X)
+end
+io.write(string.format("ALL %d TEARDOWN CHECKS PASSED\n", passed))

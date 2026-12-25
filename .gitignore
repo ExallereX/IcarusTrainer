@@ -1,0 +1,8 @@
+installer/payload/
+installer/*.exe
+tests/out/
+trainer/IcarusTrainer/settings.txt
+trainer/IcarusTrainer/markers.txt
+trainer/IcarusTrainer/profile_*.txt
+*.zip
+luac.out
