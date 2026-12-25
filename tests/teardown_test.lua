@@ -107,4 +107,10 @@ do
     local w = E.find("Exotics")       -- 300 m ahead, 30 m left: centre - 0.1 * half width
     check(math.abs(w.slotRef.pos.X - (640 - 64)) < 2, "label not on the scaled canvas: " .. w.slotRef.pos.X)
 end
+-- world change while riding
+start()
+E.moa.HasAuthority = E.me.HasAuthority; E.pc.Pawn = E.moa; E.tick(60); check(E.logHas("mount: riding"), "not riding")
+E.freeWorld(); E.hooks.loadmap(); E.setup(); E.t = E.t + 12; E.tick(500)
+untouched("world change while riding")
+
 io.write(string.format("ALL %d TEARDOWN CHECKS PASSED\n", passed))

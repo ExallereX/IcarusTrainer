@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.4.0"
+local VERSION = "0.4.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -852,7 +852,7 @@ end
 
 ESP.READ = {}
 function ESP.READ.player(a, e)
-    if e.key == ESP.me then return nil end
+    if e.key == ESP.me or e.key == ESP.me2 then return nil end
     e.kind, e.name, e.actor = ESP.K.player, ESP.playerName(a), a
     local st = UI.sub(a, "ActorState")
     if st then e.hp, e.max = tonumber(st.Health), tonumber(st.MaxHealth) end
@@ -878,7 +878,7 @@ function ESP.READ.npc(a, e, cn)
         if mn and mn:find("%S") then e.name = mn .. " (" .. e.name .. ")" end
     end
     local tg = UI.sub(a, "CurrentTarget")
-    e.hunts = tg ~= nil and addr(tg) == ESP.me
+    e.hunts = tg ~= nil and (addr(tg) == ESP.me or addr(tg) == ESP.me2)
     ESP.capsule(a, e)
     return e
 end
@@ -1074,7 +1074,7 @@ function ESP.merge(pawn)
     if not mx or not (S.esp or S.cardOn or S.aimOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
     local list, npcs = {}, {}
     for _, s in ipairs(ESP.SRC) do
-        for _, e in ipairs(s.out or {}) do
+        for _, e in ipairs(s.out or {}) do if e.key ~= ESP.me and e.key ~= ESP.me2 then      -- yourself and the animal you ride
             e.d = vlen(e.x - mx, e.y - my, e.z - mz)
             if e.npc and e.d <= S.liveRange * 100 then npcs[#npcs + 1] = e end
             if S.esp and S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
@@ -1082,7 +1082,7 @@ function ESP.merge(pawn)
                 e.col = e.hunts and ESP.HUNT or (e.ore and e.ore.col) or e.kind.col
                 list[#list + 1] = e
             end
-        end
+        end end
     end
     ESP.npcs = npcs
     table.sort(list, function(p, q)
@@ -1785,7 +1785,7 @@ function PM.refill(pawn)
         end
     end
 end
-function PM.tick(pawn, now, auth)
+function PM.tick(pawn, now, auth, me)
     if now < PM.nextTick then return end
     PM.nextTick = now + 0.2
     local mv = UI.sub(pawn, "CharacterMovement")
@@ -1802,7 +1802,10 @@ function PM.tick(pawn, now, auth)
     PM.reach(getPC(), pawn, val("reach"))
     PM.mul("hold", pawn, "InteractHoldTime", S.holdTime)         -- never 0: a timer of 0 s does not fire
     PM.mul("holdAlt", pawn, "AltInteractHoldTime", S.holdTime)
-    if auth then PM.refill(pawn) end
+    if auth then
+        PM.refill(pawn)
+        if me and me ~= pawn then PM.refill(me) end
+    end
 end
 -- Whole game speed: the engine's world time dilation. Host / solo: the server sends it to everybody.
 -- Client: only this game runs faster (own character and animations); the server decides whether it
@@ -2104,6 +2107,7 @@ function FC.check(pawn, now)
 end
 -- first thing hit between two points: { x, y, z, nx, ny, nz } or nil
 function FC.trace(pawn, a, b)
+    pawn = ESP.mount or pawn                                     -- riding: the trace has to ignore the animal
     local out = {}
     local ok, hitR = pcall(function()
         return ksl():LineTraceSingle(pawn, a, b, 0, false, {}, 0, out, true, { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
@@ -3021,7 +3025,7 @@ function HUD.aim(now)
     C.hp, C.max, C.lvl, C.armor = tonumber(st.Health), tonumber(st.MaxHealth), tonumber(st.Level), tonumber(st.Armor)
     local tg = UI.sub(best.actor, "CurrentTarget")
     if tg then
-        if addr(tg) == ESP.me then C.target, C.me = "YOU", true
+        if addr(tg) == ESP.me or addr(tg) == ESP.me2 then C.target, C.me = "YOU", true
         else C.target = prettyClass(className(tg)):gsub("^NPC ", ""):gsub(" Character", "") end
     end
     local x, y, z = actorLoc(best.actor)
@@ -4020,6 +4024,7 @@ local session = { pawnAddr = nil, since = 0, lastEsp = 0, lastFrameT = nil }
 -- pawn swap inside one world (respawn). oldPawn = the previous pawn, only when it is still alive.
 local function resetWorldState(oldPawn)
     ESP.forget()
+    session.char, session.charAddr, session.oldMount, session.gapAt, ESP.mount, ESP.me2 = nil, nil, false, nil, nil, nil
     if FC.on then                                                -- died or swapped while flying: the controller still ignores input
         FC.on = nil
         local pc = getPC()
@@ -4038,6 +4043,44 @@ local function resetWorldState(oldPawn)
     SHOT.forget()
     S.freecam = false
     if UI.alive() then UI.hideWorld() end
+end
+
+-- Riding: the controller takes over the animal, so the pawn changes twice (getting on and off). Both
+-- actors were in the world long before, so there is no wait and the ESP lists stay. The character
+-- itself (session.char) keeps being used for stats, weapon, bonuses and screen effects.
+-- returns the pawn to work with, and the character
+function session.isMount(a) return a ~= nil and UI.isA(a, className(a), "IcarusMountCharacter") end
+function session.charOk()
+    local c = session.char
+    if not c or not valid(c) or UI.dying(c) then return false end
+    local st = UI.sub(c, "ActorState")
+    return st ~= nil and tonumber(st.CurrentAliveState) == 0
+end
+function session.ride(pawn, now)
+    if pawn then
+        session.gapAt = nil
+        if session.isMount(pawn) then return pawn, session.charOk() and session.char or nil end
+        return pawn, nil
+    end
+    -- no pawn although the character lives: the moment of getting on or off. Go on with the
+    -- character for 2 s, or as long as it sits on an animal.
+    if not session.ready or not session.charOk() then session.gapAt = nil; return nil end
+    if not session.gapAt then session.gapAt, session.gapNext, session.gapSit = now, 0, false end
+    if now >= session.gapNext then
+        session.gapNext = now + 0.5
+        local ok, par = pcall(function() return session.char:GetAttachParentActor() end)
+        session.gapSit = ok and valid(par) and session.isMount(par) or false
+        if session.gapSit then logOnce("rideNoPawn", "mount: riding without an own pawn, trainer goes on with the character") end
+    end
+    if session.gapSit or now - session.gapAt < 2 then return session.char, nil end
+    return nil
+end
+-- the pawn changed to or from an animal: everything stays, only the values of the old pawn go back
+function session.rideSwap(old, pawn, on)
+    if valid(old) and not UI.dying(old) then pcall(PM.restore, old) end
+    PM.f = {}
+    FC.pend = nil
+    log("mount: %s (%s), ESP stays on", on and "riding" or "got off", className(on and pawn or old))
 end
 
 local function menuFrame(pc, now)
@@ -4107,6 +4150,8 @@ function UI.onMapChange(why)
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
+    session.char, session.charAddr, session.ready, session.oldMount, session.gapAt = nil, nil, false, false, nil
+    ESP.mount, ESP.me2 = nil, nil
     ESP.forget()
     ESP.pnames, ESP.mem = {}, {}
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
@@ -4193,10 +4238,19 @@ local function gameTick()
 
     local pawn = pc and getPawn(pc) or nil
     if pawn and UI.dying(pawn) then pawn = nil end
+    local rider
+    if pc then pawn, rider = session.ride(pawn, now) end
     local pa = pawn and addr(pawn) or nil
     if pa ~= session.pawnAddr then
-        session.pawnAddr, session.since = pa, now
-        if pa then
+        local old = session.oldPawn
+        local quick = pa and session.ready and old and pa ~= session.oldAddr and not S.freecam and not FC.on
+            and (rider ~= nil or (session.oldMount and session.char ~= nil and pa == session.charAddr))
+        session.pawnAddr = pa
+        if quick then
+            session.rideSwap(old, pawn, rider ~= nil)
+            session.oldPawn, session.oldAddr, session.lostAt, session.hideAt = pawn, pa, nil, nil
+        elseif pa then
+            session.since, session.ready = now, false
             -- give the old pawn its values back only if it was just swapped out and is alive
             local old = session.oldPawn
             local swapped = old and pa ~= session.oldAddr and now - (session.lostAt or now) < 2
@@ -4206,6 +4260,7 @@ local function gameTick()
             session.oldPawn, session.oldAddr, session.lostAt, session.hideAt = pawn, pa, nil, nil
             log("new player pawn, waiting %ds before starting", CFG.GRACE_SEC)
         else                                     -- dead, loading or leaving: only stop, no calls on the old pawn
+            session.since, session.ready = now, false
             HUD.reset()
             ESP.forget()
             FC.cam, FC.loc, S.freecam = nil, nil, false
@@ -4234,14 +4289,19 @@ local function gameTick()
         if not UI.ready then return end
     end
 
+    local me = rider or pawn
+    session.ready, session.oldMount = true, rider ~= nil
+    if not rider and not session.isMount(pawn) then session.char, session.charAddr = pawn, pa end
+    ESP.mount, ESP.me, ESP.me2 = rider and pawn or nil, pa, rider and session.charAddr or nil
+
     M.auth = hasAuth(pawn)
     UI.timed("holdKeys", pollHoldKeys, pc)
-    UI.timed("player", PM.tick, pawn, now, M.auth)
-    UI.timed("interact", PM.interact, pawn)
-    UI.timed("boost", PM.boostTick, pc, pawn, now)
-    UI.timed("world", VIS.tick, pc, pawn, now, M.auth)
+    UI.timed("player", PM.tick, pawn, now, M.auth, me)
+    UI.timed("interact", PM.interact, me)
+    UI.timed("boost", PM.boostTick, pc, me, now)
+    UI.timed("world", VIS.tick, pc, me, now, M.auth)
     UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)
-    UI.timed("shot", SHOT.tick, pc, pawn, now)
+    UI.timed("shot", SHOT.tick, pc, me, now)
     UI.timed("prospect", WP.world, pc, now)
     UI.timed("measure", UI.measure, pc)
     UI.timed("freecam", FC.tick, pc, pawn, now)
@@ -4258,7 +4318,7 @@ local function gameTick()
         UI.timed("marks", WP.draw)
         UI.timed("coords", UI.coordDraw)
     end
-    UI.timed("info", HUD.tick, pc, pawn, now)
+    UI.timed("info", HUD.tick, pc, me, now)
 
     if M.open or G.shown then
         local ok, err = pcall(menuFrame, pc, now)
@@ -4316,7 +4376,9 @@ reloadTrainer = function()
     S.freecam = false
     if pc and pawn then pcall(FC.stop, pc, pawn) end
     if pawn then pcall(PM.restore, pawn) end
-    if pc and pawn then pcall(VIS.restore, pc, pawn) end
+    local me = ESP.mount and session.charOk() and session.char or pawn
+    if me and me ~= pawn then pcall(PM.restore, me) end
+    if pc and me then pcall(VIS.restore, pc, me) end
     if pc and PM.ws then pcall(PM.worldTick, pc, os.clock() + 100, false, true) end
     pcall(UI.hideWorld)
     pcall(hideGui)

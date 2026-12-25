@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.4.1** ESP and panels stay on when you get on or off a mount (before: 5 s wait and all lists read again, each time). While riding, stats, bow and bonuses are those of your character. Not run in the game yet.
 - **0.4.0** new tab Bonuses (test): asks the server for carry weight, melee damage, arrow / bullet damage and bow draw speed through the game's own `Cheat_AddStat`, and reads the stat to see whether it arrived. No slowdown when overweight. Faster bow draw. Fix: aim went far above the target while a bow was being drawn or reloaded (small force = far too much drop). Weak spots: only the head is left. Not run in the game yet.
 - **0.3.2** shorter hold time of the interact key and no wait between pick-ups (Player tab, also as a client). Not run in the game yet.
 - **0.3.1** whole game speed also as a client, on the own side only, with a check whether the server sets the character back. In-game log 25 Dec (client): x2.8, set back 0 times in 15 s; attack hit times and the bow measurement work too.

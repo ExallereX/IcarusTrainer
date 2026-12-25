@@ -18,6 +18,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
 - Hits: a client only reports what it hit (`Server_OwningClientActionableHit`), no damage number. Never set `InteractHoldTime` to 0, a 0 s timer does not fire.
 - A bow reports a small `GetLaunchForce` while it is drawn or reloaded: aim with `SHOT.aimForce` (full draw), never with `SHOT.force`.
+- Getting on / off a mount changes the pawn (`session.ride`). `pawn` = what the controller moves, `me` = the character (stats, weapon, bonuses, screen effects).
 - Aim assist targets `IcarusNPCGOAPCharacter` only, never players.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

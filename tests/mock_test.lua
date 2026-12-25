@@ -464,6 +464,34 @@ do
     S.boostOn = false; E.tick(120); S.bWeight, S.bMelee = 0, 0; E.AUTH = true; E.mv.MaxWalkSpeed = 300; E.tick(5)
 end
 
+-- riding: the pawn becomes the animal and back; the ESP must not disappear -----
+do
+    local S = T.S
+    S.keepOxygen = true; S.esp, S.espCreature, S.speed = true, true, 1.5; E.tick(200)
+    local function seen(msg) check(E.shown():find("Conifer Wolf  Lv"), msg) end
+    seen("ESP before riding"); check(near(E.mv.MaxWalkSpeed, 450), "walk speed before riding")
+    E.moa.HasAuthority = E.me.HasAuthority; E.moa.CharacterMovement = E.U({ MaxWalkSpeed = 800 }, "CharacterMovementComponent")
+    local searches = #E.searches
+    E.pc.Pawn = E.moa
+    for i = 1, 8 do E.tick(1); seen("ESP gone " .. i .. " frames after getting on") end
+    check(near(E.mv.MaxWalkSpeed, 300) and near(E.moa.CharacterMovement.MaxWalkSpeed, 1200), "speed values while riding: " .. E.mv.MaxWalkSpeed .. " " .. E.moa.CharacterMovement.MaxWalkSpeed)
+    E.tick(150); seen("ESP while riding"); check(E.st.OxygenLevel == 1000, "rider's oxygen not refilled")
+    check(not E.shown():find("Speedy"), "own animal shown while riding"); check(T.ESP.me2, "rider not known as yourself")
+    -- getting off, with a moment without a pawn
+    E.st.OxygenLevel = 1000; E.pc.Pawn = nil
+    for i = 1, 20 do E.tick(1); seen("ESP gone " .. i .. " frames without a pawn") end
+    E.pc.Pawn = E.me
+    for i = 1, 8 do E.tick(1); seen("ESP gone " .. i .. " frames after getting off") end
+    check(near(E.mv.MaxWalkSpeed, 450) and near(E.moa.CharacterMovement.MaxWalkSpeed, 800), "speed values after riding")
+    check(E.logHas("mount: riding %(BP_Mount_Moa_C%)") and E.logHas("mount: got off"), "mount log")
+    -- riding without an own pawn at all
+    E.me.GetAttachParentActor = function() return E.moa end; E.pc.Pawn = nil; E.tick(200); seen("ESP gone while riding without a pawn")
+    -- not on an animal: stops after 2 s; dead: at once
+    E.me.GetAttachParentActor = function() return nil end; E.pc.Pawn = E.me; E.tick(5); E.pc.Pawn = nil; E.tick(60); check(not E.shown():find("Conifer Wolf"), "ESP stays without a pawn")
+    E.pc.Pawn = E.me; E.tick(300); seen("ESP back"); E.st.CurrentAliveState = 1; E.pc.Pawn = nil; E.tick(15); check(not E.shown():find("Conifer Wolf"), "ESP stays when dead")
+    E.st.CurrentAliveState = 0; E.pc.Pawn = E.me; E.tick(300); S.speed = 1; S.keepOxygen = false; E.tick(10)
+end
+
 -- any key -------------------------------------------------------------------
 do
     local S = T.S
