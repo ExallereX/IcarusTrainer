@@ -3,6 +3,7 @@
 
   Tabs
     Visuals    : ESP for creatures, tames, ores, exotics, caves, points, players, items
+    Combat     : weak spots, attack timer, shot path, creature movement
     Info       : stats panel with time left, clock, creature card
     Player     : survival refill and movement (host / solo), interact reach, inventory sort
     Navigation : freecam, teleport (host / solo), waypoints, death marker
@@ -11,15 +12,16 @@
     Settings   : profiles, interface, reset
 
   Host rules
-    Survival stats, movement, teleport and time belong to the host. As a client or on a
-    dedicated server those entries are greyed out and nothing is written.
+    Survival stats, movement and time belong to the host. As a client or on a dedicated server
+    those entries are greyed out and nothing is written. Teleport also works on the client's
+    side, but the server has the last word.
 
   Keys
     INSERT / F8   open / close menu        UP / DOWN / LEFT / RIGHT / ENTER   keyboard control
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.1.0"
+local VERSION = "0.2.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -53,16 +55,17 @@ local S = {
     esp = true, espCreature = true, espTame = true, espPlayers = true, espOre = true, espFarOre = true, espDeep = true, espExotic = true,
     espCave = true, espPoint = true, espShip = true, espItem = true, espCorpse = false,
     liveRange = 150, oreRange = 200, farRange = 300, deepRange = 1500, poiRange = 800, itemRange = 60,
-    espMax = 60, oreMax = 40, espDist = true, espDots = true, espLevel = true, espHealth = true, npcBox = true, plrBox = true, plrLine = false,
+    espMax = 60, oreMax = 40, espDist = true, espDots = true, espLevel = true, espHealth = 1, hpBar = 1, npcBones = true, plrBones = true, boneRange = 60, boneMax = 6, boneThick = 1.5,
+    weakSpots = true, weakRange = 50, atkTimer = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
     boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
     -- info
     infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12,
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
-    speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, reach = 1.0, sortBy = 0,
+    speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, sortBy = 0,
     -- navigation
-    freecam = false, fcSpeed = 10, fcLook = 1.0, marksOn = true, markRange = 5000, deathMark = true,
+    freecam = false, fcSpeed = 10, fcLook = 1.0, tpClient = true, tpAsk = false, tpRange = 500, marksOn = true, markRange = 5000, deathMark = true,
     -- world
     fov = 0, fullbright = false, fbBias = 2.5, fbLight = true, fbRadius = 25, fbPower = 50,
     noFog = false, noClouds = false, noScreenFx = false, todScale = 1.0,
@@ -81,8 +84,9 @@ local BINDABLE = {
     { id = "espItem",     name = "Items",               kind = "bool" },
     { id = "infoOn",      name = "Stats panel",         kind = "bool" },
     { id = "freecam",     name = "Freecam",             kind = "bool" },
-    { id = "fcTeleport",  name = "Teleport to freecam", kind = "action", host = true },
-    { id = "tpBack",      name = "Teleport back",       kind = "action", host = true },
+    { id = "fcTeleport",  name = "Teleport to freecam", kind = "action" },
+    { id = "tpCross",     name = "Teleport to crosshair", kind = "action" },
+    { id = "tpBack",      name = "Teleport back",       kind = "action" },
     { id = "addMark",     name = "Add waypoint",        kind = "action" },
     { id = "fullbright",  name = "Fullbright",          kind = "bool" },
     { id = "noFog",       name = "No fog",              kind = "bool" },
@@ -91,6 +95,9 @@ local BINDABLE = {
     { id = "speed",       name = "Move speed",          kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
     { id = "jump",        name = "Jump height",         kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
     { id = "timeScale",   name = "Time speed",          kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
+    { id = "worldSpeed",  name = "Whole game speed",    kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
+    { id = "npcBones",    name = "Creature bones",      kind = "bool" },
+    { id = "shotPath",    name = "Shot path",           kind = "bool" },
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
@@ -259,6 +266,7 @@ end
 
 for k, v in pairs(S) do SET.defaults[k] = v end
 pcall(loadSettings)
+if type(S.espHealth) ~= "number" then S.espHealth = 1 end
 S.freecam = false            -- live states never come back on by themselves
 
 ------------------------------------------------------------------------------
@@ -604,6 +612,7 @@ function UI.build()
     UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
     UI.coordLabel = nil
     UI.hud, UI.canvasW, UI.mk, UI.measKey = nil, nil, nil, nil
+    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel = nil, nil, nil, nil
     UI.allText, UI.bgBrush, UI.textKey = {}, nil, nil
     UI.cleanRoot(root)
     UI.textSize = nil
@@ -662,6 +671,9 @@ function UI.hideWorld()
     for _, d in ipairs(UI.lines or {}) do pcall(hideEl, d) end
     if UI.coordLabel then pcall(hideEl, UI.coordLabel) end
     if UI.hideHud then UI.hideHud() end
+    for _, b in ipairs(UI.bars or {}) do pcall(hideEl, b[1]); pcall(hideEl, b[2]) end
+    for _, m in ipairs({ UI.fcYou or false, UI.fcStart or false }) do if m then pcall(hideEl, m.l); pcall(hideEl, m.d) end end
+    if UI.shotLabel then pcall(hideEl, UI.shotLabel) end
 end
 
 local pendingToast = nil
@@ -817,6 +829,8 @@ ESP.READ = {}
 function ESP.READ.player(a, e)
     if e.key == ESP.me then return nil end
     e.kind, e.name, e.actor = ESP.K.player, ESP.playerName(a), a
+    local st = UI.sub(a, "ActorState")
+    if st then e.hp, e.max = tonumber(st.Health), tonumber(st.MaxHealth) end
     ESP.capsule(a, e)
     return e
 end
@@ -831,6 +845,7 @@ function ESP.READ.npc(a, e, cn)
     local t = ESP.tames[e.key]
     if t and t.state > 0 then e.kind = ESP.K.tame else e.kind = ESP.K.creature end
     e.name, e.actor, e.npc = ESP.npcName(a, cn), a, true
+    e.cn = cn
     if t and t.state == 0 and t.prog > 0 then e.note = string.format("taming %.0f%%", t.prog <= 1 and t.prog * 100 or t.prog) end
     if e.kind == ESP.K.tame and UI.isA(a, cn, "IcarusMountCharacter") then
         local mn
@@ -1288,19 +1303,303 @@ function ESP.box3d(x, y, z, b, col)
     return true
 end
 
+------------------------------------------------------------------------------
+-- Bones. The bone list (name + nearest kept parent) is read once per skeletal mesh asset, one
+-- asset per frame; helper bones are left out. Drawing: one position call per kept bone.
+------------------------------------------------------------------------------
+ESP.SKIP_BONE = { "finger", "thumb", "index", "middle", "ring_", "pinky", "twist", "^ik", "_ik", "root", "_end", "nub", "ball", "toe",
+                  "corrective", "attach", "socket", "weapon", "prop", "eye", "jaw", "tongue", "hair", "cloth", "brow", "cheek", "teeth",
+                  "nose", "camera", "^vb", "dummy", "helper", "slot", "feather", "whisker", "hoof", "claw", "saddle", "fur",
+                  "%f[%a]ear", "%f[%a]lip", "%f[%a]lid" }
+ESP.boneSets = {}
+ESP.MESH_NPC, ESP.MESH_PLR = { "Mesh" }, { "TPMeshFull", "Mesh", "TPMeshSimple" }
+function ESP.boneSet(mesh)
+    local sk = UI.sub(mesh, "SkeletalMesh")
+    if not sk then return nil end
+    local ok, key = pcall(function() return sk:GetFName():ToString() end)
+    if not ok then return nil end
+    local c = ESP.boneSets[key]
+    if c then return c end
+    if ESP.boneFrame == ESP.frame then return nil end             -- one list per frame
+    ESP.boneFrame = ESP.frame
+    local n = 0
+    pcall(function() n = tonumber(mesh:GetNumBones()) or 0 end)
+    local names, parent, keep = {}, {}, {}
+    for i = 0, math.min(n, 400) - 1 do
+        local nm
+        pcall(function() nm = mesh:GetBoneName(i):ToString() end)
+        if nm and nm ~= "None" then
+            names[#names + 1] = nm
+            pcall(function() parent[nm] = mesh:GetParentBone(FName(nm)):ToString() end)
+            local l, good = nm:lower(), true
+            for _, pat in ipairs(ESP.SKIP_BONE) do if l:find(pat) then good = false; break end end
+            keep[nm] = good
+        end
+    end
+    local segs, used, list = {}, {}, {}
+    for _, nm in ipairs(names) do
+        local p, guard = parent[nm], 0
+        while p and p ~= "None" and not keep[p] and guard < 30 do p = parent[p]; guard = guard + 1 end
+        if keep[nm] and p and keep[p] and #segs < 45 then
+            segs[#segs + 1] = { nm, p }
+            for _, b in ipairs({ nm, p }) do if not used[b] then used[b] = true; list[#list + 1] = { name = b, f = FName(b) } end end
+        end
+    end
+    c = { segs = segs, bones = list }
+    ESP.boneSets[key] = c
+    log("bones: %s has %d bones, %d drawn in %d lines", key, #names, #list, #segs)
+    return c
+end
+function ESP.bones(e)
+    local mesh, c
+    for _, f in ipairs(e.npc and ESP.MESH_NPC or ESP.MESH_PLR) do         -- players keep their body in another component
+        mesh = UI.sub(e.actor, f)
+        c = mesh and ESP.boneSet(mesh)
+        if c and #c.segs > 0 then break end
+    end
+    if not c or #c.segs == 0 then return false end
+    local pts = {}
+    for _, b in ipairs(c.bones) do
+        local ok, l = pcall(function() return mesh:GetSocketLocation(b.f) end)
+        if ok and l and l.X then
+            local sx, sy = Cam.project(l.X, l.Y, l.Z)
+            if sx then pts[b.name] = { sx, sy } end
+        end
+    end
+    for _, sg in ipairs(c.segs) do
+        local a, b = pts[sg[1]], pts[sg[2]]
+        if a and b then ESP.line(a[1], a[2], b[1], b[2], e.col, S.boneThick) end
+    end
+    return true
+end
+
+-- Weak spots: the game's own CriticalArea_* / CritArea_* components (the *Resist* ones are armour).
+-- Their names are read once per class; a component property has the name of its component.
+ESP.weakOf = {}
+function ESP.weakNames(a, cn)
+    local t = ESP.weakOf[cn]
+    if t then return t end
+    if ESP.weakFrame == ESP.frame then return {} end
+    ESP.weakFrame = ESP.frame
+    t = {}
+    local cls = lib("/Script/Engine.ShapeComponent")
+    local ok, arr = pcall(function() return a:K2_GetComponentsByClass(cls) end)
+    if not ok then return {} end
+    for _, c in ipairs(toList(arr)) do
+        if valid(c) then
+            local okN, n = pcall(function() return c:GetFName():ToString() end)
+            if okN and n:lower():find("^crit") and not n:lower():find("resist") then t[#t + 1] = n end
+        end
+    end
+    ESP.weakOf[cn] = t
+    log("weak spots: %s -> %s", cn, #t > 0 and table.concat(t, ", ") or "none")
+    return t
+end
+function ESP.weak(e)
+    for _, n in ipairs(ESP.weakNames(e.actor, e.cn)) do
+        local c = UI.sub(e.actor, n)
+        if c then
+            local ok, l = pcall(function() return c:K2_GetComponentLocation() end)
+            if ok and l and l.X then
+                local sx, sy, d = Cam.project(l.X, l.Y, l.Z)
+                if sx then
+                    e.wr = e.wr or {}
+                    if not e.wr[n] then
+                        local r
+                        if className(c) ~= "BoxComponent" then pcall(function() r = tonumber(c:GetScaledSphereRadius()) end)
+                        end
+                        if className(c) == "CapsuleComponent" then pcall(function() r = tonumber(c:GetScaledCapsuleRadius()) end) end
+                        e.wr[n] = r and clamp(r, 5, 200) or 20
+                    end
+                    local r = clamp(e.wr[n] * Cam.f / math.max(d * 100, 50) / Cam.scale, 3, 200)
+                    local px, py
+                    for i = 0, 10 do
+                        local x, y = sx + r * math.cos(i * math.pi / 5), sy + r * math.sin(i * math.pi / 5)
+                        if px then ESP.line(px, py, x, y, ESP.HUNT, 1.5) end
+                        px, py = x, y
+                    end
+                end
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Attack timer. The creature's running montage tells its position; the hit moments are its
+-- damage notifies (on the montage or on the animations in it). Only numbers are kept.
+------------------------------------------------------------------------------
+ESP.hitsOf = {}
+ESP.ATTACK_WORDS = { "attack", "bite", "swipe", "strike", "slam", "claw", "charge", "pounce", "lunge", "spit", "stomp", "kick", "headbutt", "throw", "gore", "sting", "ram" }
+function ESP.attackWord(s)
+    s = (s or ""):lower()
+    for _, w in ipairs(ESP.ATTACK_WORDS) do if s:find(w, 1, true) then return true end end
+    return false
+end
+function ESP.readHits(mont)
+    local ok, name = pcall(function() return mont:GetFName():ToString() end)
+    if not ok then return nil end
+    local H = ESP.hitsOf[name]
+    if H then return H end
+    local strong, weak, seen = {}, {}, {}
+    local function scan(asset, map)
+        local okL, evs = pcall(function() return toList(asset.Notifies) end)
+        for _, ev in ipairs(okL and evs or {}) do
+            pcall(function()
+                local o, cls = ev.Notify, "?"
+                if not valid(o) then o = ev.NotifyStateClass end
+                if valid(o) then cls = className(o) end
+                local nn = toStr(ev.NotifyName) or ""
+                seen[cls .. ":" .. nn] = true
+                local t = map((tonumber(ev.LinkValue) or 0) + (tonumber(ev.TriggerTimeOffset) or 0))
+                if not t then return end
+                if cls:find("SetDamageEnabled") then if UI.yes(o.DamageEnabled) then strong[#strong + 1] = t end
+                elseif cls:find("ChooseDamageSource") then strong[#strong + 1] = t
+                elseif cls:find("MontageNotify") and (ESP.attackWord(nn) or nn:lower():find("hit") or nn:lower():find("damage") or nn:lower():find("fire")) then weak[#weak + 1] = t end
+            end)
+        end
+    end
+    scan(mont, function(t) return t end)
+    pcall(function()
+        for _, tr in ipairs(toList(mont.SlotAnimTracks)) do
+            for _, sg in ipairs(toList(tr.AnimTrack.AnimSegments)) do
+                local seq = sg.AnimReference
+                if valid(seq) then
+                    local sp, a0, a1 = tonumber(sg.StartPos) or 0, tonumber(sg.AnimStartTime) or 0, tonumber(sg.AnimEndTime) or 1e9
+                    local rate = math.max(tonumber(sg.AnimPlayRate) or 1, 0.01)
+                    scan(seq, function(t) if t < a0 - 0.01 or t > a1 + 0.01 then return nil end return sp + (t - a0) / rate end)
+                end
+            end
+        end
+    end)
+    local hits = #strong > 0 and strong or weak
+    table.sort(hits)
+    H = { t = {}, attack = #strong > 0 or ESP.attackWord(name), secs = {} }
+    for _, t in ipairs(hits) do if #H.t == 0 or t - H.t[#H.t] > 0.15 then H.t[#H.t + 1] = t end end
+    pcall(function()
+        for _, s in ipairs(toList(mont.CompositeSections)) do H.secs[#H.secs + 1] = { n = s.SectionName:ToString(), t = tonumber(s.LinkValue) or 0 } end
+    end)
+    table.sort(H.secs, function(a, b) return a.t < b.t end)
+    ESP.hitsOf[name] = H
+    local l = {}
+    for k in pairs(seen) do l[#l + 1] = k end
+    table.sort(l)
+    log("attack: montage %s, attack %s, %d hit(s), %d sections, notifies: %s", name, tostring(H.attack), #H.t, #H.secs, table.concat(l, ", "))
+    return H
+end
+-- e.hitAt = clock time of the next hit, e.atk = an attack is running
+function ESP.attackTick(e, now)
+    if now < (e.atkNext or 0) then return end
+    e.atkNext = now + 0.1
+    e.atk, e.hitAt = nil, nil
+    local an
+    local mesh = UI.sub(e.actor, "Mesh")
+    if mesh then pcall(function() an = mesh:GetAnimInstance() end) end
+    if not valid(an) then return end
+    local ok, mont = pcall(function() return an:GetCurrentActiveMontage() end)
+    if not ok or not valid(mont) then return end
+    local H = ESP.readHits(mont)
+    if not H or not H.attack then return end
+    e.atk = true
+    pcall(function()
+        local pos = tonumber(an:Montage_GetPosition(mont))
+        local rate = math.max(tonumber(an:Montage_GetPlayRate(mont)) or 1, 0.01)
+        if not pos then return end
+        local stop = 1e9                                         -- end of the section that is playing
+        for _, s in ipairs(H.secs) do if s.t > pos + 0.001 then stop = s.t; break end end
+        for _, t in ipairs(H.t) do
+            if t >= pos and t < stop then e.hitAt = now + (t - pos) / rate; return end
+        end
+    end)
+end
+
+-- Where a creature is going: its velocity, bent by how fast it was turning just now
+function ESP.moveTick(e, now)
+    if now < (e.mvNext or 0) then return end
+    local dt = now - (e.mvAt or now)
+    e.mvNext, e.mvAt = now + 0.1, now
+    local ok, v = pcall(function() return e.actor:GetVelocity() end)
+    if not ok or not v or not v.X then e.v = nil; return end
+    local sp, yaw = vlen(v.X, v.Y, 0), math.atan(v.Y, v.X)
+    local turn = 0
+    if e.v and e.v.sp > 50 and sp > 50 and dt > 0.02 and dt < 0.5 then
+        local d = (yaw - e.v.yaw + math.pi) % (2 * math.pi) - math.pi
+        turn = clamp(e.v.turn * 0.6 + d / dt * 0.4, -2.5, 2.5)
+    end
+    e.v = { sp = sp, yaw = yaw, z = v.Z, turn = turn }
+end
+function ESP.moveDraw(e)
+    local v = e.v
+    if not v or v.sp < 50 then return end
+    local x, y, z, yaw = e.x, e.y, e.z - (e.hh or 0) * 0.8, v.yaw
+    local px, py = Cam.project(x, y, z)
+    local n = 8
+    local dt = S.moveSec / n
+    local turn = v.turn
+    for _ = 1, n do
+        yaw = yaw + turn * dt
+        turn = turn * 0.8                                        -- nobody keeps turning for long
+        x, y = x + math.cos(yaw) * v.sp * dt, y + math.sin(yaw) * v.sp * dt
+        local sx, sy = Cam.project(x, y, z)
+        if sx and px then ESP.line(px, py, sx, sy, ESP.MOVE, 2) end
+        px, py = sx, sy
+    end
+    if px then for _, o in ipairs({ { -5, -5, 5, 5 }, { -5, 5, 5, -5 } }) do ESP.line(px + o[1], py + o[2], px + o[3], py + o[4], ESP.MOVE, 2) end end
+end
+ESP.MOVE = hx("#ffe640")
+
+-- health: re-read four times a second for what is drawn, the scan itself is slower
+function ESP.hpTick(e, now)
+    if now < (e.hpNext or 0) then return end
+    e.hpNext = now + 0.25
+    local st = UI.sub(e.actor, "ActorState")
+    if not st then return end
+    e.hp, e.max = tonumber(st.Health) or e.hp, tonumber(st.MaxHealth) or e.max
+    if tonumber(st.CurrentAliveState) == 1 then e.gone, e.actor = true, nil end
+end
+function ESP.hpCol(p)
+    if p > 0.6 then return { 0.10, 0.75, 0.18 } elseif p > 0.3 then return { 1.0, 0.55, 0.05 } end
+    return { 0.95, 0.08, 0.06 }
+end
+-- one bar = dark frame + fill
+function ESP.bar(x, y, w, h, p, col, up)
+    ESP.bn = ESP.bn + 1
+    UI.bars = UI.bars or {}
+    local b = UI.bars[ESP.bn]
+    if not b then
+        b = {}
+        for i = 1, 2 do local img, slot = newImage("Bar", Z.label); styleBrush(img); b[i] = { widget = img, img = img, slot = slot, shown = false } end
+        UI.bars[ESP.bn] = b
+    end
+    local function put(e, x0, y0, w0, h0, c, a)
+        if w0 < 0.5 or h0 < 0.5 then hideEl(e); return end
+        local ck = c[1] .. "," .. c[2] .. "," .. c[3]
+        if e.ckey ~= ck then e.img:SetColorAndOpacity({ R = c[1], G = c[2], B = c[3], A = a }); e.ckey = ck end
+        moveSlot(e, x0, y0, w0, h0); showEl(e)
+    end
+    put(b[1], x - 1, y - 1, w + 2, h + 2, { 0.01, 0.01, 0.015 }, 0.85)
+    if up then put(b[2], x, y + h * (1 - p), w, h * p, col, 1) else put(b[2], x, y, w * p, h, col, 1) end
+end
+
 function ESP.boxFor(hu, ha, hb)
     return { ux = 0, uy = 0, uz = 1, ax = 1, ay = 0, az = 0, bx = 0, by = 1, bz = 0, hu = hu, ha = ha, hb = hb }
 end
-function ESP.label(e, dist)
+function ESP.label(e, dist, now)
     local t = e.name
     if e.npc and S.espLevel and e.lvl and e.lvl > 0 then t = t .. "  Lv " .. e.lvl end
-    if e.npc and S.espHealth and e.hp and e.max and e.max > 0 then t = t .. string.format("  %d%%", math.floor(e.hp / e.max * 100 + 0.5)) end
+    if e.hp and e.max and e.max > 0 then
+        if S.espHealth == 1 then t = t .. string.format("  %d%%", math.floor(e.hp / e.max * 100 + 0.5))
+        elseif S.espHealth == 2 then t = t .. string.format("  %d/%d", e.hp, e.max) end
+    end
     if e.note then t = t .. "  " .. e.note end
     if S.espDist then t = t .. string.format("  %dm", math.floor(dist + 0.5)) end
+    if S.atkTimer and e.atk then t = t .. ((e.hitAt and e.hitAt > now) and string.format("  HIT %.1fs", e.hitAt - now) or "  ATTACK") end
     return t
 end
 function ESP.draw(now)
     local used = 0
+    ESP.frame = (ESP.frame or 0) + 1
+    ESP.bn = 0
+    local n = { bones = 0, weak = 0, atk = 0, move = 0 }
     local boxFrame = S.boxFps == 0 or now >= (ESP.nextBox or 0)
     if boxFrame then ESP.nextBox = now + (S.boxFps > 0 and 1 / S.boxFps or 0) - 0.0005; ESP.ln = 0 end
     if S.esp and Cam.ok then
@@ -1318,23 +1617,66 @@ function ESP.draw(now)
                 local sx, sy, dist = Cam.project(x, y, z)
                 if sx then
                     used = used + 1
-                    local ly = sy - (e.ldy or 6)
-                    local boxed = e.hh and dist <= S.boxRange and ((e.npc and S.npcBox) or (e.kind.id == "player" and S.plrBox))
-                    if boxed and boxFrame and ESP.box3d(x, y, z, ESP.boxFor(e.hh, e.rad, e.rad), e.col) then
-                        local tx, ty = Cam.project(x, y, z + e.hh)
-                        if tx then ly = math.min(sy - 6, ty - 4); e.ldy = sy - ly end
-                    elseif not boxed then e.ldy = nil; ly = sy - 6 end
-                    if boxFrame and S.plrLine and e.kind.id == "player" then
-                        ESP.line(Cam.w / Cam.scale * 0.5, Cam.h / Cam.scale - 2, sx, sy, e.col, 1.5)
+                    local isPlr = e.kind.id == "player"
+                    if e.actor and (S.espHealth > 0 or S.hpBar > 0) then ESP.hpTick(e, now) end
+                    if e.actor and e.npc then
+                        if S.atkTimer and dist <= S.atkRange and e.kind.id == "creature" and n.atk < 6 then n.atk = n.atk + 1; ESP.attackTick(e, now) else e.atk = nil end
+                        if S.movePred and dist <= S.moveRange and n.move < 8 then
+                            n.move = n.move + 1; ESP.moveTick(e, now)
+                            if boxFrame then ESP.moveDraw(e) end
+                        end
+                        if boxFrame and S.weakSpots and dist <= S.weakRange and e.kind.id == "creature" and n.weak < 5 then n.weak = n.weak + 1; ESP.weak(e) end
                     end
-                    setLabel(UI.labels[used], ESP.label(e, dist), e.col, sx, ly)
+                    local ly = sy - (e.ldy or 6)
+                    local top, tx = nil, sx
+                    if e.hh and dist <= S.boxRange then
+                        local ax, ay = Cam.project(x, y, z + e.hh)
+                        if ax then tx, top = ax, ay end
+                    end
+                    if boxFrame and e.actor and e.hh and dist <= S.boneRange and ((e.npc and S.npcBones) or (isPlr and S.plrBones)) and n.bones < S.boneMax then
+                        n.bones = n.bones + 1; ESP.bones(e)
+                    end
+                    local boxed = e.hh and dist <= S.boxRange and ((e.npc and S.npcBox) or (isPlr and S.plrBox))
+                    if boxed and boxFrame then ESP.box3d(x, y, z, ESP.boxFor(e.hh, e.rad, e.rad), e.col) end
+                    if top then ly = math.min(sy - 6, top - 4); e.ldy = sy - ly else e.ldy = nil; ly = sy - 6 end
+                    if S.hpBar > 0 and e.hp and e.max and e.max > 0 then
+                        local p = clamp(e.hp / e.max, 0, 1)
+                        local bx, by
+                        if S.hpBar == 2 and top then bx, by = Cam.project(x, y, z - e.hh) end
+                        if bx and by - top > 14 then
+                            local half = e.rad * Cam.f / math.max(dist * 100, 50) / Cam.scale
+                            ESP.bar(math.min(tx, bx) - half - 9, top, 4, by - top, p, ESP.hpCol(p), true)
+                        else
+                            ESP.bar(sx - 24, ly - 4, 48, 4, p, ESP.hpCol(p))
+                            ly = ly - 7
+                        end
+                    end
+                    if boxFrame and S.plrLine and isPlr then ESP.line(Cam.w / Cam.scale * 0.5, Cam.h / Cam.scale - 2, sx, sy, e.col, 1.5) end
+                    setLabel(UI.labels[used], ESP.label(e, dist, now), (S.atkTimer and e.atk) and ESP.HUNT or e.col, sx, ly)
                     if S.espDots and not boxed then setDot(UI.dots[used], sx, sy, 6, e.col) else hideEl(UI.dots[used]) end
                 end
             end
         end
     end
     for i = used + 1, #UI.labels do hideEl(UI.labels[i]); hideEl(UI.dots[i]) end
-    if boxFrame then for i = ESP.ln + 1, #UI.lines do hideEl(UI.lines[i]) end end
+    for i = ESP.bn + 1, #(UI.bars or {}) do hideEl(UI.bars[i][1]); hideEl(UI.bars[i][2]) end
+    if boxFrame then
+        for _, fn in ipairs(ESP.extra) do local ok, err = pcall(fn, now); if not ok then logErr("draw extra", err) end end
+        for i = ESP.ln + 1, #UI.lines do hideEl(UI.lines[i]) end
+    end
+end
+ESP.extra = {}                            -- other things made of lines, drawn with every box frame
+
+-- screen position; off screen or behind you = pinned to the edge, second value true
+function Cam.pin(x, y, z, m)
+    local sx, sy, d = Cam.project(x, y, z)
+    local W, H = Cam.w / Cam.scale, Cam.h / Cam.scale
+    if sx and sx > m and sx < W - m and sy > m and sy < H - m then return sx, sy, d, false end
+    local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
+    local r, u = dx * Cam.rx + dy * Cam.ry + dz * Cam.rz, dx * Cam.ux + dy * Cam.uy + dz * Cam.uz
+    if math.abs(r) + math.abs(u) < 1 then u = -1 end             -- exactly behind: bottom
+    local k = math.min((W * 0.5 - m) / math.max(math.abs(r), 0.001), (H * 0.5 - m) / math.max(math.abs(u), 0.001))
+    return W * 0.5 + r * k, H * 0.5 - u * k, vlen(dx, dy, dz) / 100, true
 end
 
 local BIND = { on = {}, down = {} }
@@ -1420,6 +1762,22 @@ function PM.tick(pawn, now, auth)
     PM.mul("time", pawn, "CustomTimeDilation", auth and val("timeScale") or 1)
     PM.mul("reach", pawn, "InteractionTraceDistance", val("reach"))
     if auth then PM.refill(pawn) end
+end
+-- Whole game speed (host / solo): the engine's world time dilation. The game may use it itself
+-- (slow motion), so it is only written again when it stands at 1.
+function PM.worldTick(pc, now, auth)
+    local want = auth and val("worldSpeed") or 1
+    if want == 1 and not PM.ws then return end
+    if PM.ws == want and now < (PM.wsAt or 0) then return end
+    PM.wsAt = now + 1
+    local g = lib("/Script/Engine.Default__GameplayStatics")
+    local cur
+    pcall(function() cur = tonumber(g:GetGlobalTimeDilation(pc)) end)
+    if PM.ws ~= want or (cur and math.abs(cur - 1) < 0.001) then
+        local ok, err = pcall(function() g:SetGlobalTimeDilation(pc, want) end)
+        if PM.ws ~= want then log("whole game speed: %s -> x%.1f %s", tostring(cur), want, ok and "" or tostring(err)) end
+    end
+    PM.ws = want ~= 1 and want or nil
 end
 -- everything back to the game's values (reload, pawn swap)
 function PM.restore(pawn)
@@ -1633,16 +1991,72 @@ function FC.move(pawn, dest)
     return ok
 end
 
+-- Teleport moves only your own character. As a client it is done on this side and the server
+-- decides: FC.check looks a moment later whether you are still there.
 function FC.teleportTo(pawn, dest, label)
-    if not hasAuth(pawn) then toast("Teleport: host / solo only"); return false end
+    local auth = hasAuth(pawn)
+    if not auth and not S.tpClient then toast("Teleport as a client is switched off (Navigation)"); return false end
+    if UI.sub(pawn, "AttachedToSeat") then toast("Leave the seat or mount first"); return false end
     local from = FC.here(pawn)
-    if FC.move(pawn, dest) then
-        FC.back = from
-        toast("Teleported" .. (label and (" to " .. label) or ""))
-        return true
+    local done = false
+    if from and not auth and S.tpAsk then                        -- the game's own request; the server moves you, or refuses
+        local px = UI.sub(getPC(), "BP_NetworkProxyComponent")
+        local ok, err = pcall(function() px:Cheat_SetPlayerLocation(dest, false) end)
+        log("teleport as client: request %s", ok and "sent" or tostring(err))
+        done = ok
     end
-    toast("Teleport failed")
-    return false
+    if not from or not (done or FC.move(pawn, dest)) then toast("Teleport failed"); return false end
+    FC.back = from
+    if auth then toast("Teleported" .. (label and (" to " .. label) or ""))
+    else
+        FC.pend = { x = dest.X, y = dest.Y, z = dest.Z, from = from, at = os.clock() + 1, label = label }
+        local mv = UI.sub(pawn, "CharacterMovement")
+        if mv then pcall(function() log("teleport as client: server trusts positions: %s, no error check: %s",
+            tostring(mv.bServerAcceptClientAuthoritativePosition), tostring(mv.bIgnoreClientMovementErrorChecksAndCorrection)) end) end
+    end
+    return true
+end
+function FC.check(pawn, now)
+    local P = FC.pend
+    if not P or now < P.at then return end
+    FC.pend = nil
+    local x, y, z = actorLoc(pawn)
+    if not x then return end
+    local miss, home = vlen(x - P.x, y - P.y, 0) / 100, vlen(x - P.from.X, y - P.from.Y, z - P.from.Z) / 100
+    log("teleport as client: %.1f m from the target, %.1f m from the start after 1 s", miss, home)
+    if miss > 10 and home < miss then FC.back = nil; toast(S.tpAsk and "The server refused the teleport" or "The server put you back - try 'Ask the server' in Navigation")
+    else toast("Teleported" .. (P.label and (" to " .. P.label) or "")) end
+end
+-- first thing hit between two points: { x, y, z, nx, ny, nz } or nil
+function FC.trace(pawn, a, b)
+    local out = {}
+    local ok, hitR = pcall(function()
+        return ksl():LineTraceSingle(pawn, a, b, 0, false, {}, 0, out, true, { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
+    end)
+    if not (ok and hitR) then return nil end
+    local r
+    pcall(function()
+        local h = out.ImpactPoint and out or unwrap(out[1]) or out
+        local p, n = h.ImpactPoint or h.Location, h.ImpactNormal
+        if p and p.X then r = { x = p.X, y = p.Y, z = p.Z, nx = n and n.X or 0, ny = n and n.Y or 0, nz = n and n.Z or 1 } end
+    end)
+    return r
+end
+-- to the point under the crosshair (of the freecam too); at a wall: in front of it, on the ground
+function FC.cross(pc, pawn)
+    if not Cam.x then return end
+    Cam.update(pc)
+    local R = S.tpRange * 100
+    local h = FC.trace(pawn, { X = Cam.x + Cam.fx * 60, Y = Cam.y + Cam.fy * 60, Z = Cam.z + Cam.fz * 60 },
+                       { X = Cam.x + Cam.fx * R, Y = Cam.y + Cam.fy * R, Z = Cam.z + Cam.fz * R })
+    if not h then toast(string.format("Nothing under the crosshair within %d m", S.tpRange)); return end
+    local x, y, z = h.x + h.nx * 70, h.y + h.ny * 70, h.z + h.nz * 70
+    if h.nz < 0.6 then
+        local g = FC.trace(pawn, { X = x, Y = y, Z = z }, { X = x, Y = y, Z = z - 5000 })
+        if g then z = g.z end
+    else z = h.z end
+    S.freecam = false
+    FC.teleportTo(pawn, { X = x, Y = y, Z = z + 120 }, "crosshair")
 end
 
 function FC.goBack(pawn)
@@ -1656,18 +2070,8 @@ function FC.teleport(pc, pawn)
     if not (FC.cam and FC.loc) then toast("Teleport: turn freecam on first"); return end
     local l = FC.loc
     local dest = { X = l.X, Y = l.Y, Z = l.Z }
-    local out = {}
-    local okT, hitR = pcall(function()
-        return ksl():LineTraceSingle(pawn, l, { X = l.X, Y = l.Y, Z = l.Z - 50000 }, 0, false, {}, 0, out, true,
-            { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
-    end)
-    if okT and hitR then
-        pcall(function()
-            local h = out.ImpactPoint and out or unwrap(out[1]) or out
-            local p = h.ImpactPoint or h.Location
-            if p and p.X then dest = { X = p.X, Y = p.Y, Z = p.Z + 150 } end
-        end)
-    end
+    local h = FC.trace(pawn, { X = l.X, Y = l.Y, Z = l.Z }, { X = l.X, Y = l.Y, Z = l.Z - 50000 })
+    if h then dest.Z = h.z + 150 end
     S.freecam = false
     FC.teleportTo(pawn, dest, "freecam")
 end
@@ -1717,6 +2121,55 @@ function FC.look(pc)
     return dx, dy
 end
 
+-- The game adds walking input past the engine's "ignore move input" flag, so the character's whole
+-- input is taken off the controller while you fly. Keys for flying are read from the controller.
+function FC.hold(pc, pawn, on)
+    if on then
+        local x, y, z = actorLoc(pawn)
+        FC.body = x and { x = x, y = y, z = z } or nil
+        FC.bodyT, FC.bodyLog = os.clock(), nil
+        pcall(function() pawn:SetWantsAutoRun(false) end)
+        local ok, err = pcall(function() pawn:DisableInput(pc) end)
+        pcall(function() FC.block = UI.yes(pawn.BlockInputActions); pawn.BlockInputActions = true end)
+        log("freecam: character input off (%s)", ok and "ok" or tostring(err))
+    else
+        pcall(function() pawn:EnableInput(pc) end)
+        if FC.block == false then pcall(function() pawn.BlockInputActions = false end) end
+        FC.block, FC.body = nil, nil
+    end
+end
+-- where your character stands: box, name and distance, at the screen edge when out of view.
+-- The start point is drawn too when the character has moved away from it (pushed, vehicle).
+function FC.drawBody()
+    local a, b = UI.fcYou, UI.fcStart
+    local pawn = S.freecam and FC.cam and Cam.ok and getPawn() or nil
+    if not pawn or not FC.body then
+        if a then hideEl(a.l); hideEl(a.d); hideEl(b.l); hideEl(b.d) end
+        return
+    end
+    if not a then
+        a = { l = newLabel(13, 1.0, Z.mark), d = newDot(Z.mark) }
+        b = { l = newLabel(12, 1.0, Z.mark), d = newDot(Z.mark) }
+        UI.fcYou, UI.fcStart = a, b
+    end
+    local x, y, z = actorLoc(pawn)
+    if not x then return end
+    local sx, sy, d, off = Cam.pin(x, y, z, 50)
+    setDot(a.d, sx, sy, 10, FC.YOU)
+    setLabel(a.l, string.format(off and "> YOU  %dm <" or "YOU  %dm", math.floor(d + 0.5)), FC.YOU, sx, sy - 8)
+    if not off then ESP.box3d(x, y, z, ESP.boxFor(90, 40, 40), FC.YOU) end
+    local B = FC.body
+    local moved = vlen(x - B.x, y - B.y, z - B.z)
+    if moved > 200 then
+        if not FC.bodyLog then FC.bodyLog = true; log("freecam: character moved %.1f m from the start point after %.1f s", moved / 100, os.clock() - FC.bodyT) end
+        local tx, ty, td = Cam.pin(B.x, B.y, B.z, 50)
+        setDot(b.d, tx, ty, 8, { 1, 1, 1 })
+        setLabel(b.l, string.format("START  %dm", math.floor(td + 0.5)), { 1, 1, 1 }, tx, ty - 8)
+    else hideEl(b.l); hideEl(b.d) end
+end
+FC.YOU = hx("#3ec6e0")
+ESP.extra[#ESP.extra + 1] = FC.drawBody
+
 function FC.start(pc, pawn)
     local cm = UI.sub(pc, "PlayerCameraManager")
     if not cm then return end
@@ -1730,6 +2183,9 @@ function FC.start(pc, pawn)
     pc:SetViewTargetWithBlend(a, 0, 0, 0, false)
     pcall(function() pc:SetIgnoreMoveInput(true) end)
     pcall(function() pc:SetIgnoreLookInput(true) end)
+    FC.hold(pc, pawn, true)
+    FC.on = true
+    FC.old = a
     FC.cam, FC.loc = a, { X = l.X, Y = l.Y, Z = l.Z }
     FC.f, FC.r, FC.u = f, r, u
     toast("Freecam ON  (mouse / arrows look, WASD, Space up, Ctrl down, Shift fast)")
@@ -1740,6 +2196,8 @@ function FC.stop(pc, pawn)
     pcall(function() pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false) end)
     pcall(function() pc:SetIgnoreMoveInput(false) end)
     pcall(function() pc:SetIgnoreLookInput(false) end)
+    FC.hold(pc, pawn, false)
+    FC.on = nil
     pcall(function() if valid(FC.cam) then FC.cam:K2_DestroyActor() end end)
     FC.cam, FC.loc = nil, nil
 end
@@ -1747,6 +2205,8 @@ end
 function FC.tick(pc, pawn, now)
     if FC.tpReq then FC.tpReq = false; FC.teleport(pc, pawn) end
     if FC.backReq then FC.backReq = false; FC.goBack(pawn) end
+    if FC.crossReq then FC.crossReq = false; FC.cross(pc, pawn) end
+    FC.check(pawn, now)
     local dt = FC.last and clamp(now - FC.last, 0, 0.1) or 0
     FC.last = now
     if S.freecam and not FC.cam then
@@ -1792,6 +2252,153 @@ function FC.tick(pc, pawn, now)
     end
     FC.cam:K2_SetActorLocationAndRotation(FC.loc, FC.rotOf(f, u), false, {}, true)
 end
+
+------------------------------------------------------------------------------
+-- Shot path: flight of the next arrow / bullet from where you aim. The weapon's own launch
+-- force gives the strength (also half drawn bows); how fast that makes the projectile and how
+-- much it drops is measured from your own first shot and kept per weapon in shots.txt.
+------------------------------------------------------------------------------
+local SHOT = { file = modDir .. "shots.txt", next = 0, col = hx("#7dff5a") }
+function SHOT.forget() SHOT.item, SHOT.ctl, SHOT.pts, SHOT.hit, SHOT.seek, SHOT.last, SHOT.known = nil, nil, nil, nil, nil, nil, nil end
+function SHOT.load()
+    if SHOT.db then return SHOT.db end
+    SHOT.db = {}
+    local f = io.open(SHOT.file, "r")
+    if f then
+        for l in f:lines() do
+            local w, k, g, m = l:match("^(.-)|([%d%.e%-]+)|([%d%.e%-]+)|([%d%.e%-]+)")
+            if w and tonumber(k) then SHOT.db[w] = { k = tonumber(k), g = tonumber(g), max = tonumber(m) } end
+        end
+        f:close()
+    end
+    return SHOT.db
+end
+function SHOT.save()
+    local f = io.open(SHOT.file, "w")
+    if not f then return end
+    for w, d in pairs(SHOT.db) do f:write(string.format("%s|%.6f|%.4f|%.2f\n", w, d.k, d.g, d.max or 0)) end
+    f:close()
+end
+-- the part of the held weapon that fires: it has GetLaunchForce
+function SHOT.weapon(pawn, now)
+    if SHOT.item and now < (SHOT.itemAt or 0) then return valid(SHOT.ctl) and SHOT.ctl or nil end
+    SHOT.itemAt = now + 0.5
+    local it
+    pcall(function() it = pawn:GetFocusedItemActor() end)
+    if not valid(it) then SHOT.forget(); return nil end
+    local k = addr(it)
+    if SHOT.item == k then return valid(SHOT.ctl) and SHOT.ctl or nil end
+    SHOT.forget()
+    SHOT.item, SHOT.name = k, className(it)
+    local ok, arr = pcall(function() return it:K2_GetComponentsByClass(lib("/Script/Icarus.ActionableBehaviour")) end)
+    local names, best = {}, nil
+    for _, c in ipairs(ok and toList(arr) or {}) do
+        if valid(c) then
+            local cn = className(c)
+            names[#names + 1] = cn
+            if cn:lower():find("firecontroller") then best = c
+            elseif cn == "BP_ActionableBehaviour_Firearm_C" and not best then best = c end
+        end
+    end
+    SHOT.ctl = best
+    if best then logOnce("shot" .. SHOT.name, "shot: %s uses %s", SHOT.name, className(best))
+    elseif #names > 0 then logOnce("shot" .. SHOT.name, "shot: %s is no firearm (%s)", SHOT.name, table.concat(names, ", ")) end
+    return best
+end
+function SHOT.tick(pc, pawn, now)
+    if not S.shotPath then if SHOT.item then SHOT.forget() end return end
+    local c = SHOT.weapon(pawn, now)
+    if not c then SHOT.pts = nil; return end
+    local charged = className(c):lower():find("charge") ~= nil
+    local d = SHOT.load()[SHOT.name]
+    if now >= SHOT.next then
+        SHOT.next = now + 0.06
+        local force, power
+        pcall(function() force = tonumber(c:GetLaunchForce()) end)
+        if charged then power = tonumber(c.ChargePower) end
+        if force and force > 0 then
+            SHOT.maxF = math.max(SHOT.known == SHOT.name and SHOT.maxF or 0, force, d and d.max or 0)
+            SHOT.known = SHOT.name
+            SHOT.force = (charged and (power or 0) < 0.01) and SHOT.maxF or force
+        end
+        -- a shot: the fire time of the weapon changed; look for the projectile a few times
+        local lf
+        if className(c):lower():find("firecontroller") then lf = tonumber(c.LastFireTime) else lf = tonumber(c.FireTime) end
+        if lf and SHOT.last and lf ~= SHOT.last then SHOT.seek = { n = 0, at = now, force = SHOT.used or SHOT.force } end
+        SHOT.last = lf
+        SHOT.used = SHOT.force
+        local aim = S.shotAlways
+        if not aim then pcall(function() aim = UI.yes(pawn.bIsAiming) end) end
+        if charged and (power or 0) > 0.01 then aim = true end
+        if aim and SHOT.force and not S.freecam and Cam.ok then SHOT.calc(pawn, d) else SHOT.pts = nil end
+    end
+    local q = SHOT.seek
+    if q and now >= q.at and now >= ESP.nextSearch and not ESP.J then
+        q.n, q.at = q.n + 1, now + 0.1
+        ESP.nextSearch = now + CFG.SEARCH_GAP
+        if SHOT.learn(q) or q.n >= 3 then SHOT.seek = nil end
+    end
+end
+function SHOT.learn(q)
+    local best, bd
+    for _, p in ipairs(FindAllOf("IcarusProjectileComponent") or {}) do
+        if valid(p) then pcall(function()
+            local v = p.Velocity
+            local sp = vlen(v.X, v.Y, v.Z)
+            if sp < 300 or (v.X * Cam.fx + v.Y * Cam.fy + v.Z * Cam.fz) / sp < 0.9 then return end
+            local o = p:GetOwner()
+            if not valid(o) then return end
+            local x, y, z = actorLoc(o)
+            local dist = x and vlen(x - Cam.x, y - Cam.y, z - Cam.z) or 1e9
+            if dist < 60000 and (not bd or dist < bd) then best, bd = { sp = sp, g = tonumber(p.ProjectileGravityScale) or 1 }, dist end
+        end) end
+    end
+    if not best or not q.force then return false end
+    SHOT.load()[SHOT.name] = { k = best.sp / q.force, g = best.g, max = SHOT.maxF }
+    SHOT.save()
+    log("shot: %s force %.1f -> %.0f cm/s, gravity x%.2f", SHOT.name, q.force, best.sp, best.g)
+    return true
+end
+function SHOT.calc(pawn, d)
+    local sp = SHOT.force * (d and d.k or 1)
+    if not d then sp = clamp(sp, 3000, 40000) end
+    local g = -980 * (d and d.g or 1)
+    local x, y, z = Cam.x + Cam.fx * 60, Cam.y + Cam.fy * 60, Cam.z + Cam.fz * 60
+    local vx, vy, vz = Cam.fx * sp, Cam.fy * sp, Cam.fz * sp
+    local dt = clamp(400 / sp, 0.02, 0.08)
+    local pts, t = { { x, y, z } }, 0
+    SHOT.hit, SHOT.guess = nil, d == nil
+    for _ = 1, 45 do
+        local nx, ny, nz = x + vx * dt, y + vy * dt, z + vz * dt + 0.5 * g * dt * dt
+        vz = vz + g * dt
+        t = t + dt
+        local h = FC.trace(pawn, { X = x, Y = y, Z = z }, { X = nx, Y = ny, Z = nz })
+        if h then pts[#pts + 1] = { h.x, h.y, h.z }; SHOT.hit = { h.x, h.y, h.z, t }; break end
+        x, y, z = nx, ny, nz
+        pts[#pts + 1] = { x, y, z }
+        dt = math.min(dt * 1.06, 0.15)
+    end
+    SHOT.pts = pts
+end
+function SHOT.draw()
+    local pts = SHOT.pts
+    local l = UI.shotLabel
+    if not (pts and Cam.ok) then if l then hideEl(l) end return end
+    local px, py
+    for _, p in ipairs(pts) do
+        local sx, sy = Cam.project(p[1], p[2], p[3])
+        if sx and px then ESP.line(px, py, sx, sy, SHOT.col, 2) end
+        px, py = sx, sy
+    end
+    local h, sx, sy, dist = SHOT.hit, nil, nil, nil
+    if h then sx, sy, dist = Cam.project(h[1], h[2], h[3]) end
+    if not sx then if l then hideEl(l) end return end
+    ESP.line(sx - 7, sy - 7, sx + 7, sy + 7, ESP.HUNT, 2.5)
+    ESP.line(sx - 7, sy + 7, sx + 7, sy - 7, ESP.HUNT, 2.5)
+    if not l then l = newLabel(12, 1.0, Z.label); UI.shotLabel = l end
+    setLabel(l, string.format("%dm  %.1fs%s", math.floor(dist + 0.5), h[4], SHOT.guess and "  (fire once to measure)" or ""), SHOT.col, sx + 60, sy - 6)
+end
+ESP.extra[#ESP.extra + 1] = SHOT.draw
 
 ------------------------------------------------------------------------------
 -- Waypoints: markers.txt (name|prospect|x|y|z). Each prospect has its own list.
@@ -1899,6 +2506,7 @@ end
 local TABS = {
     { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
+    { id = "combat",   name = "Combat",     title = "Weak spots, attack timer and prediction" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
@@ -2332,7 +2940,8 @@ local function cardsFor(id)
             { title = "LABELS", items = {
                 { t = "toggle", k = "espDist", label = "Distance" },
                 { t = "toggle", k = "espLevel", label = "Creature level" },
-                { t = "toggle", k = "espHealth", label = "Creature health" },
+                { t = "seg", k = "espHealth", label = "Health number", cols = 3, opts = { { 0, "Off" }, { 1, "Percent" }, { 2, "Points" } } },
+                { t = "seg", k = "hpBar", label = "Health bar", cols = 3, opts = { { 0, "Off" }, { 1, "Top" }, { 2, "Side" } } },
                 { t = "toggle", k = "espDots", label = "Dots" },
                 { t = "slider", k = "espMax", label = "Max labels (not ores)", min = 10, max = 100, step = 5, fmt = "%d" },
                 { t = "slider", k = "oreMax", label = "Max ore labels", min = 5, max = 100, step = 5, fmt = "%d" },
@@ -2350,6 +2959,34 @@ local function cardsFor(id)
                 { t = "toggle", k = "plrLine", label = "Player lines" },
                 { t = "slider", k = "boxRange", label = "Box range", min = 10, max = 300, step = 10, fmt = "%d m" },
                 { t = "seg", k = "boxFps", label = "Box update rate", cols = 4, opts = { { 0, "Max" }, { 60, "60" }, { 30, "30" }, { 20, "20" } } },
+            } },
+            { title = "BONES", items = {
+                { t = "toggle", k = "npcBones", label = "Creature bones" },
+                { t = "toggle", k = "plrBones", label = "Player bones" },
+                { t = "slider", k = "boneRange", label = "Bone range", min = 10, max = 150, step = 5, fmt = "%d m" },
+                { t = "slider", k = "boneMax", label = "Max with bones", min = 1, max = 15, step = 1, fmt = "%d" },
+            } },
+        }
+    elseif id == "combat" then
+        return {
+            { title = "WEAK SPOTS", items = {
+                { t = "toggle", k = "weakSpots", label = "Red circle on critical areas" },
+                { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
+            } },
+            { title = "ATTACK TIMER", items = {
+                { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
+                { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
+                { t = "text", text = "ATTACK without a time = hit moment not found." },
+            } },
+            { title = "SHOT PATH", items = {
+                { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
+                { t = "seg", k = "shotAlways", label = "Show", cols = 2, opts = { { false, "While aiming" }, { true, "Weapon in hand" } } },
+                { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
+            } },
+            { title = "CREATURE MOVEMENT", items = {
+                { t = "toggle", k = "movePred", label = "Line to where it will be" },
+                { t = "slider", k = "moveSec", label = "Look ahead", min = 0.5, max = 5, step = 0.5, fmt = "%.1f s" },
+                { t = "slider", k = "moveRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
             } },
         }
     elseif id == "info" then
@@ -2387,8 +3024,9 @@ local function cardsFor(id)
                 { t = "slider", k = "jump", label = "Jump height", min = 0.5, max = 4, step = 0.05, fmt = "x%.2f", host = true },
                 { t = "slider", k = "gravity", label = "Gravity", min = 0.1, max = 2, step = 0.05, fmt = "x%.2f", host = true },
                 { t = "slider", k = "timeScale", label = "Time speed (you only)", min = 1, max = 3, step = 0.1, fmt = "x%.1f", host = true },
+                { t = "slider", k = "worldSpeed", label = "Whole game speed (everyone)", min = 0.1, max = 5, step = 0.1, fmt = "x%.1f", host = true },
                 { t = "button", label = "Reset movement", fn = function()
-                    S.speed, S.jump, S.gravity, S.timeScale = 1, 1, 1, 1; saveSoon(); toast("Movement back to normal") end },
+                    S.speed, S.jump, S.gravity, S.timeScale, S.worldSpeed = 1, 1, 1, 1, 1; saveSoon(); toast("Movement back to normal") end },
                 { t = "text", text = function() return string.format("Speed now: %.1f m/s", PM.speedNow(getPawn())) end },
             } },
             { title = "REACH", items = {
@@ -2406,9 +3044,16 @@ local function cardsFor(id)
                 { t = "toggle", k = "freecam", label = "Freecam" },
                 { t = "slider", k = "fcSpeed", label = "Freecam speed", min = 2, max = 100, step = 1, fmt = "%d m/s" },
                 { t = "slider", k = "fcLook", label = "Look speed", min = 0.1, max = 5, step = 0.1, fmt = "%.1f" },
-                { t = "button", label = "Teleport to freecam", host = true, fn = function() FC.tpReq = true end },
-                { t = "button", label = "Teleport back", host = true, fn = function() FC.backReq = true end },
                 { t = "text", text = "Mouse / arrows look, WASD, Space, Ctrl, Shift." },
+                { t = "text", text = "Your character stays put, YOU marks it." },
+            } },
+            { title = "TELEPORT", items = {
+                { t = "button", label = "Teleport to crosshair", fn = function() FC.crossReq = true end },
+                { t = "slider", k = "tpRange", label = "Crosshair range", min = 50, max = 2000, step = 50, fmt = "%d m" },
+                { t = "button", label = "Teleport to freecam", fn = function() FC.tpReq = true end },
+                { t = "button", label = "Teleport back", fn = function() FC.backReq = true end },
+                { t = "toggle", k = "tpClient", label = "Also as a client (server decides)" },
+                { t = "toggle", k = "tpAsk", label = "Client: ask the server instead" },
             } },
             { title = "WAYPOINTS", items = {
                 { t = "toggle", k = "marksOn", label = "Show waypoints" },
@@ -2422,7 +3067,7 @@ local function cardsFor(id)
                     for _, i in ipairs(WP.here()) do
                         local del = "wdel" .. i
                         rows[#rows + 1] = { label = WP.load()[i].name, buttons = {
-                            { label = "Go", host = true, fn = function() onGameThread(function() WP.go(i) end) end },
+                            { label = "Go", fn = function() onGameThread(function() WP.go(i) end) end },
                             { label = SET.armed(del) and "Sure?" or "Del", style = "danger",
                               fn = function() if SET.confirm(del, os.clock()) then WP.delete(i) end end } } }
                     end
@@ -2998,6 +3643,7 @@ local function fireToggles(name)
             if f.kind == "action" then
                 if f.id == "fcTeleport" then FC.tpReq = true end
                 if f.id == "tpBack" then FC.backReq = true end
+                if f.id == "tpCross" then FC.crossReq = true end
                 if f.id == "addMark" then onGameThread(function() WP.add("") end) end
                 if f.id == "sortInv" then withPawn(PM.sort) end
             elseif f.kind == "bool" then
@@ -3082,11 +3728,22 @@ local session = { pawnAddr = nil, since = 0, lastEsp = 0, lastFrameT = nil }
 -- pawn swap inside one world (respawn). oldPawn = the previous pawn, only when it is still alive.
 local function resetWorldState(oldPawn)
     ESP.forget()
+    if FC.on then                                                -- died or swapped while flying: the controller still ignores input
+        FC.on = nil
+        local pc = getPC()
+        if pc then
+            pcall(function() pc:SetIgnoreMoveInput(false) end)
+            pcall(function() pc:SetIgnoreLookInput(false) end)
+            pcall(function() if valid(FC.old) then FC.old:K2_DestroyActor() end end)
+        end
+        FC.old = nil
+    end
     if oldPawn then pcall(PM.restore, oldPawn) end
     PM.f = {}
     HUD.reset()
     for _, f in ipairs(VIS.FX) do VIS.off_[f] = nil end          -- parts of the old pawn; fog and clouds stay remembered
-    FC.cam, FC.loc = nil, nil
+    FC.cam, FC.loc, FC.body, FC.pend, FC.block = nil, nil, nil, nil, nil
+    SHOT.forget()
     S.freecam = false
     if UI.alive() then UI.hideWorld() end
 end
@@ -3163,7 +3820,9 @@ function UI.onMapChange(why)
     INS.forget()
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
-    PM.f = {}
+    PM.f, PM.ws = {}, nil
+    FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
+    SHOT.forget()
     VIS.forget()
     HUD.reset()
     HUD.logged, HUD.clock, HUD.box = nil, nil, nil
@@ -3171,6 +3830,7 @@ function UI.onMapChange(why)
     M.open, M.closeT, M.click, M.capture, M.prevCursor = false, nil, false, nil, false
     UI.ready = false
     UI.host, UI.tree, UI.root, UI.canvas, UI.toast, UI.coordLabel, UI.hud = nil, nil, nil, nil, nil, nil, nil
+    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel = nil, nil, nil, nil
     UI.allText, UI.bgBrush, UI.textKey, UI.canvasW, UI.mk, UI.measKey = {}, nil, nil, nil, nil, nil
     UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
     GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
@@ -3285,6 +3945,8 @@ local function gameTick()
     UI.timed("holdKeys", pollHoldKeys, pc)
     UI.timed("player", PM.tick, pawn, now, M.auth)
     UI.timed("world", VIS.tick, pc, pawn, now, M.auth)
+    UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)
+    UI.timed("shot", SHOT.tick, pc, pawn, now)
     UI.timed("prospect", WP.world, pc, now)
     UI.timed("measure", UI.measure, pc)
     UI.timed("freecam", FC.tick, pc, pawn, now)
@@ -3360,6 +4022,7 @@ reloadTrainer = function()
     if pc and pawn then pcall(FC.stop, pc, pawn) end
     if pawn then pcall(PM.restore, pawn) end
     if pc and pawn then pcall(VIS.restore, pc, pawn) end
+    if pc and PM.ws then pcall(PM.worldTick, pc, os.clock() + 100, false) end
     pcall(UI.hideWorld)
     pcall(hideGui)
     pcall(function() UI.root:RemoveChild(UI.canvas) end)
@@ -3371,5 +4034,5 @@ reloadTrainer = function()
     else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
 end
 
-if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.INS, ICT_TEST.HUD, ICT_TEST.FC = ESP, S, INS, HUD, FC end   -- mock tests only
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.INS, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT = ESP, S, INS, HUD, FC, SHOT end   -- mock tests only
 log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

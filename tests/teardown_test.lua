@@ -1,7 +1,8 @@
 -- Leaving a world: lua5.4 tests/teardown_test.lua
 -- After a world is freed the trainer must not read, write or call any of its objects.
 local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
-local ON = "menuAnim = false\nkeepOxygen = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nespCorpse = true\nplrLine = true\n"
+local ON = "menuAnim = false\nkeepOxygen = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\nespCorpse = true\nplrLine = true\n"
+ICT_TEST = {}
 local passed = 0
 local E
 local function check(c, msg)
@@ -16,12 +17,14 @@ local function start(noHook, ticks)
     E.src = HERE .. "/../trainer/IcarusTrainer/"
     if noHook then RegisterLoadMapPreHook = nil end
     E.setup()
+    E.inHand, E.ground = E.bow, -200
+    E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true); E.wolf.vel = E.vec(0, 500, 0)
     E.load(HERE .. "/out/run_td/IcarusTrainer/", ON)
     E.tick(ticks or 400)
 end
 local function active(msg)
     check(E.mv.MaxWalkSpeed == 600 and E.me.InteractionTraceDistance == 900 and E.me.CustomTimeDilation == 2
-        and not E.sky.ExponentialHeightFog.bVisible and E.tod.TimeScale == 3 and E.pc.fov == 100 and E.st.OxygenLevel == 1000, msg)
+        and not E.sky.ExponentialHeightFog.bVisible and E.world == 1.5 and E.tod.TimeScale == 3 and E.pc.fov == 100 and E.st.OxygenLevel == 1000, msg)
 end
 local function count(pat) local n = 0; for _, l in ipairs(E.logs) do if l:find(pat) then n = n + 1 end end return n end
 local function untouched(msg) check(#E.touched == 0, msg .. ": " .. #E.touched .. " touches, first: " .. tostring(E.touched[1])) end
@@ -31,6 +34,7 @@ local function station() E.setup(); E.pc.__class = "BP_IcarusPlayerControllerSpa
 for _, ticks in ipairs({ 400, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 163, 171, 183, 199, 211 }) do
     start(false, ticks)
     if ticks == 400 then active("features not active before leaving") end
+    if ticks > 150 and ticks % 2 == 1 then ICT_TEST.S.freecam = true; E.tick(2) end
     if ticks % 2 == 0 then E.press("INS"); E.tick(1) end
     E.freeWorld(); E.hooks.loadmap()
     untouched("inside LoadMap after " .. ticks)

@@ -196,13 +196,144 @@ check(mk:find("Last death|PID%-1|1000") and select(2, mk:gsub("Last death", ""))
 E.gameState.ReplicatedActiveProspect = { ProspectID = E.str("PID-2"), LobbyName = E.str(""), ProspectDTKey = E.str("Olympus") }
 E.tick(220); check(not E.shown():find("Last death") and E.logHas("prospect: Olympus"), "waypoints of another prospect")
 
+-- 0.2.0 -------------------------------------------------------------------
+E.gameState.ReplicatedActiveProspect = { ProspectID = E.str("PID-3"), LobbyName = E.str("x"), ProspectDTKey = E.str("x") }
+E.tick(220)
+local function lines() local n = 0; for _, w in ipairs(E.widgets) do if w.vis == 3 and w:GetFName():ToString():find("^ICT_Line") then n = n + 1 end end return n end
+local function bars() local o = {}; for _, w in ipairs(E.widgets) do if w.vis == 3 and w:GetFName():ToString():find("^ICT_Bar") then o[#o + 1] = w end end return o end
+local function only(t)          -- everything that draws lines off, then the wanted ones on
+    for _, k in ipairs({ "npcBox", "plrBox", "npcBones", "plrBones", "weakSpots", "atkTimer", "movePred", "shotPath" }) do T.S[k] = false end
+    for k, v in pairs(t or {}) do T.S[k] = v end
+    E.tick(5)
+end
+local function off() E.camRot.Pitch = 0; E.ground, E.wall, E.traceHit = nil, nil, nil end
+off(); E.me.loc = E.vec(0, 0, 0)
+
+-- health bars: wolf 50 %, friend 25 %, live values between two scans, side style, off
+only()
+check(lines() == 0, "lines left: " .. lines())
+check(#bars() == 2 * 5, "health bars: " .. #bars() .. " widgets (4 creatures + friend, 2 each)")
+do
+    local fill = {}
+    for _, w in ipairs(bars()) do fill[#fill + 1] = w.slotRef.size.X end
+    table.sort(fill); check(near(fill[1], 12) and near(fill[2], 24), "bar lengths")
+    E.wolf.ActorState.Health = 30; E.tick(7)
+    check(E.shown():find("Conifer Wolf  Lv 14  25%%"), "health is not live")
+    E.wolf.ActorState.Health = 60; T.S.hpBar = 2; T.S.espHealth = 2; E.tick(7)
+    check(E.shown():find("60/120"), "health points")
+    local tall = 0
+    for _, w in ipairs(bars()) do if w.slotRef.size.Y > 14 then tall = tall + 1 end end
+    check(tall >= 6, "side bars: " .. tall)
+    T.S.hpBar = 0; E.tick(5); check(#bars() == 0, "bars off"); T.S.hpBar, T.S.espHealth = 1, 1
+end
+-- bones: forearm stays, ear / twist / root go, hand hangs on the forearm; one list per mesh asset
+only({ npcBones = true }); E.tick(200)
+check(E.logHas("bones: SK_BP_NPC_Wolf_Character_C has 9 bones, 6 drawn in 5 lines") or E.logHas("bones: SK_BP_NPC_Wolf_Character_C has 9 bones, 7 drawn in 5 lines") , "bone list")
+check(lines() == 5 * 4, "bone lines: " .. lines())
+local calls = E.wolf.Mesh.numCalls; E.tick(300); check(E.wolf.Mesh.numCalls == calls, "bone list read again")
+T.S.boneRange = 100; only({ plrBones = true }); E.tick(5); check(lines() == 5, "player bones: " .. lines())
+T.S.boneRange = 20; E.tick(5); check(lines() == 0, "bone range"); T.S.boneRange = 60
+-- weak spots
+only({ weakSpots = true }); E.tick(10)
+check(lines() == 10, "weak spot circle: " .. lines()); check(E.logHas("weak spots: BP_NPC_Wolf_Character_C %-> CriticalArea_Head\n"), "weak spot names")
+-- attack timer: notify in an animation inside the montage (starts at 0.5 s), section ends at 3 s
+only({ atkTimer = true })
+E.wolf.Mesh.montage, E.wolf.Mesh.pos = E.montage("AM_Wolf_Bite", { 1.0 }, true), 0.3; E.tick(3)
+check(E.shown():find("HIT 1%.[12]s"), "time to the hit"); check(E.find("HIT 1").col[2] < 0.1, "attack label not red")
+E.wolf.Mesh.pos = 2.0; E.tick(3); check(E.shown():find("  ATTACK"), "after the hit")
+E.wolf.Mesh.montage = E.montage("AM_Wolf_Howl", {}, false); E.tick(3); check(not E.shown():find("ATTACK"), "howl shown as an attack")
+E.wolf.Mesh.montage = nil; E.tick(3)
+-- movement: 5 m/s to the right for 2 s = 10 m; turning bends it
+only({ movePred = true, moveSec = 2 })
+check(lines() == 0, "standing creature has a line")
+E.wolf.vel = E.vec(0, 500, 0); E.tick(5)
+check(lines() == 8 + 2, "movement line: " .. lines())
+do
+    local far = 0
+    for _, w in ipairs(E.widgets) do if w.vis == 3 and w:GetFName():ToString():find("^ICT_Line") then far = math.max(far, w.slotRef.pos.X) end end
+    check(near(far, 960 + 960 / 3, 3), "end of the line: " .. far)            -- 10 m at 30 m distance, 90 deg view
+end
+E.wolf.vel = nil
+-- shot path: nothing in the hand, bow idle, drawn, measured by the first shot
+only({ shotPath = true }); E.ground = -160; E.camRot.Pitch = 5
+check(lines() == 0, "path without a weapon")
+E.inHand = E.bow; E.tick(20); check(lines() == 0, "path while not aiming")
+E.fire.ChargePower = 0.5; E.tick(5)
+check(lines() > 5 and E.shown():find("fire once to measure"), "unmeasured path")
+E.tick(3)
+do
+    local arrow = E.actor("BP_Arrow_C", 500, 0, 40)
+    local v = 75 * 60
+    E.byClass.IcarusProjectileComponent = { E.U({ Velocity = E.vec(v * math.cos(math.rad(5)), 0, v * math.sin(math.rad(5))), ProjectileGravityScale = 0.5, GetOwner = function() return arrow end }, "IcarusProjectileComponent") }
+    E.fire.LastFireTime = 5; E.fire.ChargePower = 0; E.tick(30)
+    check(E.logHas("shot: BP_SkeletalItem_Longbow_C force 75%.0 %-> 4500 cm/s, gravity x0%.50"), "shot not measured")
+    E.fire.ChargePower = 1; E.tick(5)
+    local w = E.find("m  %d%.%ds"); check(w and not w.text:find("fire once"), "measured path")
+    -- full draw 6000 cm/s, 5 deg up, g 490, from 0 down to -160: t = 2.38 s, 142 m
+    local d, t = w.text:match("(%d+)m  ([%d%.]+)s"); check(near(tonumber(d), 142, 3) and near(tonumber(t), 2.4, 0.11), "landing point " .. w.text)
+    E.byClass.IcarusProjectileComponent = nil
+end
+E.fire.ChargePower = 0; E.inHand = nil; off(); E.tick(20); check(lines() == 0 and not E.shown():find("fire once"), "path stays without a weapon")
+
+-- whole game speed: host only, back to 1
+T.S.worldSpeed = 2; E.tick(5); check(E.world == 2, "whole game speed")
+E.world = 0.2; E.tick(30); check(E.world == 0.2, "the game's slow motion overwritten"); E.world = 1; E.tick(30); check(E.world == 2, "speed not set again")
+E.AUTH = false; E.tick(5); check(E.world == 1, "client keeps the game speed"); E.AUTH = true; T.S.worldSpeed = 1; E.tick(5)
+
+-- freecam: character input off, marker, start point, input back
+T.S.freecam = true; E.tick(3)
+check(not E.me.inputOn and E.me.BlockInputActions == true, "character input stays on")
+check(E.shown():find("YOU  0m") or E.shown():find("YOU"), "body marker missing")
+E.held.W = true; E.tick(60); E.held.W = false                       -- flies ahead: the body is behind the camera now
+E.pc.PlayerCameraManager.GetCameraLocation = function() return E.vec(3000, 0, 0) end; E.tick(3)
+check(E.find("^> YOU  30m <$"), "marker not at the screen edge")
+do local w = E.find("^> YOU"); check(w.slotRef.pos.Y > 1000 or w.slotRef.pos.X < 60 or w.slotRef.pos.X > 1860, "marker position") end
+check(not E.shown():find("START"), "start point although nothing moved")
+E.me.loc = E.vec(0, 900, 0); E.tick(3); check(E.shown():find("START"), "start point missing"); E.me.loc = E.vec(0, 0, 0)
+T.S.freecam = false; E.tick(3)
+check(E.me.inputOn and E.me.BlockInputActions == false and E.pc.ignoreMove == 0, "input not back"); check(not E.shown():find("YOU  "), "marker stays")
+E.pc.PlayerCameraManager.GetCameraLocation = function() return E.vec(0, 0, 0) end
+-- dead while flying: the controller must not keep ignoring input
+T.S.freecam = true; E.tick(3); E.pc.Pawn = nil; E.tick(5)
+do
+    local n = E.actor("BP_IcarusPlayerCharacterSurvival_C", 0, 0, 0, { ActorState = E.st, CharacterMovement = E.mv, CustomTimeDilation = 1.0, InteractionTraceDistance = 300 })
+    n.HasAuthority = E.me.HasAuthority; E.pc.Pawn = n; E.tick(5)
+    check(E.pc.ignoreMove == 0 and E.pc.ignoreLook == 0, "controller still ignores input after a death in freecam")
+    E.pc.Pawn = E.me; E.me.inputOn = true; E.me.BlockInputActions = false; E.tick(330)
+end
+
+-- teleport to the crosshair: ground, wall, nothing, client accepted / refused / switched off
+menu("Navigation")
+E.ground = -200; E.camRot.Pitch = -10; E.tick(3); E.clickText("^Teleport to crosshair$", 0); E.tick(5)
+check(near(E.me.loc.X, 200 / math.tan(math.rad(10)), 5) and near(E.me.loc.Z, -80, 1), "crosshair on the ground: " .. E.me.loc.X .. " " .. E.me.loc.Z)
+E.me.loc = E.vec(0, 0, 0); E.camRot.Pitch = 0; E.wall = 2000; E.tick(3); E.clickText("^Teleport to crosshair$", 0); E.tick(5)
+check(near(E.me.loc.X, 1930, 1) and near(E.me.loc.Z, -80, 1), "crosshair on a wall: " .. E.me.loc.X .. " " .. E.me.loc.Z)
+E.me.loc = E.vec(0, 0, 0); E.wall, E.ground = nil, nil; local tps = E.me.tps
+E.clickText("^Teleport to crosshair$", 0); E.tick(5); check(E.me.tps == tps and E.logHas("Nothing under the crosshair within 500 m"), "teleport into the sky")
+E.AUTH = false; E.wall, E.ground = 2000, -200; E.tick(3)
+E.clickText("^Teleport to crosshair$", 0); E.tick(30); check(near(E.me.loc.X, 1930, 1) and E.logHas("teleport as client: 0%.0 m from the target"), "client teleport")
+E.me.loc = E.vec(0, 0, 0); E.clickText("^Teleport to crosshair$", 0); E.tick(5); E.me.loc = E.vec(0, 0, 0); E.tick(30)
+check(E.logHas("The server put you back"), "refused teleport not reported")
+T.S.tpAsk, E.serverOk, tps = true, true, E.me.tps; E.clickText("^Teleport to crosshair$", 0); E.tick(30)
+check(near(E.me.loc.X, 1930, 1) and E.proxy.asked == 1 and E.me.tps == tps, "server request")
+E.me.loc = E.vec(0, 0, 0); E.serverOk = false; E.clickText("^Teleport to crosshair$", 0); E.tick(30)
+check(E.me.loc.X == 0 and E.logHas("The server refused the teleport"), "refused request not reported")
+E.AUTH = true; E.clickText("^Teleport to crosshair$", 0); E.tick(5); check(E.proxy.asked == 2, "host sent a request"); E.AUTH = false; E.me.loc = E.vec(0, 0, 0)
+T.S.tpAsk = false
+T.S.tpClient = false; tps = E.me.tps; E.clickText("^Teleport to crosshair$", 0); E.tick(30); check(E.me.tps == tps, "switched off as a client")
+T.S.tpClient = true; E.AUTH = true; off(); close(); E.me.loc = E.vec(0, 0, 0)
+menu("Combat"); check(E.find("^ATTACK TIMER$"), "combat tab"); close()
+only({ npcBox = true, plrBox = true, npcBones = true, plrBones = true, weakSpots = true, atkTimer = true, movePred = true, shotPath = true })
+check(not errors(), tostring(errors()))
+
 -- keybinds, profiles, reload ------------------------------------------------
 E.press("F6"); E.tick(30); check(not E.shown():find("Conifer Wolf  Lv"), "F6 off"); E.press("F6"); E.tick(150)
 check(E.shown():find("Conifer Wolf  Lv"), "F6 on")
 menu("Settings"); E.type("mine"); E.press("RETURN"); E.tick(5); check(E.find("^ACTIVE$"), "profile"); close()
-T.S.speed, T.S.noFog, T.S.todScale, T.S.fullbright = 2, true, 3, true; E.tick(40)
+T.S.speed, T.S.noFog, T.S.todScale, T.S.fullbright, T.S.worldSpeed = 2, true, 3, true, 1.5; E.tick(40)
 check(E.mv.MaxWalkSpeed == 600 and not E.sky.ExponentialHeightFog.bVisible, "before reload")
 menu(); E.clickText("^Reload trainer$"); E.tick(1)
+check(E.world == 1, "game speed stays after a reload")
 check(E.restarted and E.mv.MaxWalkSpeed == 300 and E.sky.ExponentialHeightFog.bVisible and near(E.tod.TimeScale, 1) and E.spawns[#E.spawns].destroyed, "reload leaves changes behind")
 check(not errors(), tostring(errors()))
 check(#E.touched == 0, tostring(E.touched[1]))

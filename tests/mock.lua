@@ -109,6 +109,7 @@ local ISA = {
 
 function E.setup()
     E.AUTH = true
+    E.inHand = nil                       -- an old bow belongs to the old world
     local tree = U({}, "WidgetTree")
     tree.RootWidget = widget(E.rootClass or "CanvasPanel")
     local root = tree.RootWidget
@@ -150,26 +151,73 @@ function E.setup()
         PostProcess_DamageIndicator = pp(), PostProcess_Water = pp(), PostProcess_OutOfWater = pp(), PostProcess_Lensflare = pp() })
     me.HasAuthority = function() return E.AUTH end
     me.GetVelocity = function() return vec(300, 400, 0) end
+    me.inputOn = true
+    me.DisableInput = function(self, c) assert(c == E.pc); self.inputOn = false end
+    me.EnableInput = function(self, c) self.inputOn = true end
+    me.BlockInputActions = false
+    -- bow in the hand
+    E.bow = actor("BP_SkeletalItem_Longbow_C", 0, 0, 0)
+    E.fire = U({ LastFireTime = 0, ChargePower = 0, GetLaunchForce = function(self) return 50 + 50 * self.ChargePower end }, "BP_ActionableBehaviour_FireArm_FireController_Charge_C")
+    E.bow.K2_GetComponentsByClass = function() return arr({ U({}, "BP_ActionableBehaviour_Bow_Block_C"), E.fire }) end
+    me.GetFocusedItemActor = function() return E.inHand end
     me.K2_SetActorLocation = function(self, l) self.loc = vec(l.X, l.Y, l.Z); self.tps = (self.tps or 0) + 1; return true end
     me.PlayerState = U({ GetPlayerName = function() return str("Me") end }, "BP_IcarusPlayerState_C")
     E.me, E.mv = me, mv
 
     local friend = actor("BP_IcarusPlayerCharacterSurvival_C", 6000, 3000, 0, { CapsuleComponent = capsule(40, 90) })
+    friend.TPMeshFull = nil
+    friend.ActorState = U({ Health = 50, MaxHealth = 200, CurrentAliveState = 0 }, "PlayerCharacterState")
     friend.PlayerState = U({ GetPlayerName = function() return str("Buddy") end }, "BP_IcarusPlayerState_C")
     E.friend = friend
+
+    -- skeletal mesh: root > pelvis > spine > neck > head, forearms, a twist and an ear bone; optional montage
+    function E.mesh(asset, x, y, z)
+        local B = { { "root" }, { "pelvis", "root" }, { "spine_01", "pelvis" }, { "neck", "spine_01" }, { "head", "neck" }, { "ear_l", "head" },
+                    { "forearm_l", "spine_01" }, { "forearm_twist_l", "forearm_l" }, { "hand_l", "forearm_twist_l" } }
+        local m = U({ SkeletalMesh = named(asset, "SkeletalMesh") }, "SkeletalMeshComponent")
+        m.GetNumBones = function(self) self.numCalls = (self.numCalls or 0) + 1; return #B end
+        m.GetBoneName = function(_, i) return str(B[i + 1][1]) end
+        m.GetParentBone = function(_, n) for _, b in ipairs(B) do if b[1] == n:ToString() then return str(b[2] or "None") end end end
+        m.GetSocketLocation = function(_, n) for i, b in ipairs(B) do if b[1] == n:ToString() then return vec(x, y + i * 5, z + i * 12) end end end
+        m.anim = U({}, "AnimInstance")
+        m.anim.GetCurrentActiveMontage = function() return m.montage end
+        m.anim.Montage_GetPosition = function() return m.pos or 0 end
+        m.anim.Montage_GetPlayRate = function() return 1 end
+        m.GetAnimInstance = function() return m.anim end
+        return m
+    end
+    function E.montage(name, hits, inSeq)
+        local ev = {}
+        for _, t in ipairs(hits) do
+            ev[#ev + 1] = { Notify = U({ DamageEnabled = true }, "AnimNotify_SetDamageEnabled_C"), NotifyName = str("SetDamageEnabled"), LinkValue = t, TriggerTimeOffset = 0 }
+            ev[#ev + 1] = { Notify = U({ DamageEnabled = false }, "AnimNotify_SetDamageEnabled_C"), NotifyName = str("SetDamageEnabled"), LinkValue = t + 0.3, TriggerTimeOffset = 0 }
+        end
+        ev[#ev + 1] = { Notify = E.null("Notify"), NotifyStateClass = E.null("NotifyStateClass"), NotifyName = str("Footstep"), LinkValue = 0.1, TriggerTimeOffset = 0 }
+        local seq = U({ Notifies = arr(ev) }, "AnimSequence")
+        return U({ GetFName = function() return str(name) end, Notifies = arr(inSeq and {} or ev),
+            SlotAnimTracks = arr(inSeq and { { AnimTrack = { AnimSegments = arr({ { AnimReference = seq, StartPos = 0.5, AnimStartTime = 0, AnimEndTime = 9, AnimPlayRate = 1 } }) } } } or {}),
+            CompositeSections = arr({ { SectionName = str("Default"), LinkValue = 0 }, { SectionName = str("Loop"), LinkValue = 3 } }) }, "AnimMontage")
+    end
 
     -- creatures
     local function npc(cls, x, y, z, rn, hp, max, lvl, f)
         f = f or {}
         f.ActorState = U({ Health = hp, MaxHealth = max, Level = lvl, Armor = 5, CurrentAliveState = f.dead and 1 or 0 }, "CharacterState")
+        f.Mesh = E.mesh("SK_" .. cls, x, y, z)
         f.AISetupRow, f.CapsuleComponent = row(rn), capsule(60, 70)
         if ISA.IcarusNPCGOAPCharacter[1] == cls or cls ~= "BP_Mission_Trader_C" then f.AISetup, f.EpicCreatureName = row(rn), FText(f.epic or "") end
         if cls == "BP_Mount_Moa_C" then f.MountName = FText("Speedy") end
         return actor(cls, x, y, z, f)
     end
     E.npc = npc
+    friend.TPMeshFull = E.mesh("SK_Player", 6000, 3000, 0)
     E.wolf = npc("BP_NPC_Wolf_Character_C", 3000, 0, 0, "Conifer_Wolf", 60, 120, 14)
     E.wolf.CurrentTarget = me
+    E.wolf.GetVelocity = function() return E.wolf.vel or vec(0, 0, 0) end
+    E.wolf.CriticalArea_Head = U({ GetFName = function() return str("CriticalArea_Head") end, GetScaledSphereRadius = function() return 25 end,
+        K2_GetComponentLocation = function() return vec(3000, 40, 60) end }, "SphereComponent")
+    E.wolf.CriticalArea_HeadResist = U({ GetFName = function() return str("CriticalArea_HeadResist") end, K2_GetComponentLocation = function() error("resist area used") end }, "SphereComponent")
+    E.wolf.K2_GetComponentsByClass = function(self) self.compCalls = (self.compCalls or 0) + 1; return arr({ self.CapsuleComponent, self.CriticalArea_Head, self.CriticalArea_HeadResist }) end
     E.bear = npc("BP_NPC_Bear_Character_C", 5000, 2500, 0, "Bear", 900, 900, 22, { epic = "Old Grumpy" })
     E.dead = npc("BP_NPC_Wolf_Character_C", 2000, 500, 0, "Dead_Wolf", 0, 120, 3, { dead = true })
     E.moa = npc("BP_Mount_Moa_C", 2500, -1500, 0, "Moa", 200, 250, 9)
@@ -263,7 +311,7 @@ function E.setup()
     pc.IsInputKeyDown = function(self, key) return E.held[key.KeyName:ToString()] == true end
     E.axis = {}
     pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
-    E.proxy = U({ Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    E.proxy = U({ Cheat_SetPlayerLocation = function(self, l) self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
 
@@ -286,11 +334,25 @@ function E.setup()
     ksl.LineTraceSingle = function(self, ...)
         assert(select("#", ...) == 12, "LineTraceSingle: 12 parameters")
         local _, _, _, _, _, _, _, out = ...
+        local _, a, b = ...
+        if E.ground and a.Z > E.ground and b.Z <= E.ground then           -- flat ground
+            local k = (a.Z - E.ground) / (a.Z - b.Z)
+            out.ImpactPoint, out.ImpactNormal = vec(a.X + (b.X - a.X) * k, a.Y + (b.Y - a.Y) * k, E.ground), vec(0, 0, 1)
+            return true
+        end
+        if E.wall and a.X < E.wall and b.X >= E.wall then
+            local k = (E.wall - a.X) / (b.X - a.X)
+            out.ImpactPoint, out.ImpactNormal = vec(E.wall, a.Y + (b.Y - a.Y) * k, a.Z + (b.Z - a.Z) * k), vec(-1, 0, 0)
+            return true
+        end
         if not E.traceHit then return false end
-        out.ImpactPoint = E.traceHit
+        out.ImpactPoint, out.ImpactNormal = E.traceHit, vec(0, 0, 1)
         return true
     end
     local gs = U({}, "GameplayStatics")
+    E.world = 1
+    gs.GetGlobalTimeDilation = function() return E.world end
+    gs.SetGlobalTimeDilation = function(_, _, v) E.world = v end
     gs.GetGameState = function() return E.gameState end
     gs.GetCurrentLevelName = function() return str("Terrain_016") end
     E.spawns = {}
@@ -321,6 +383,8 @@ function E.setup()
         ["/Script/Engine.Default__SubsystemBlueprintLibrary"] = sub,
         ["/Script/Engine.CameraActor"] = cls("CameraActor"),
         ["/Script/Engine.PostProcessVolume"] = cls("PostProcessVolume"),
+        ["/Script/Engine.ShapeComponent"] = cls("ShapeComponent"),
+        ["/Script/Icarus.ActionableBehaviour"] = cls("ActionableBehaviour"),
         ["/Script/Engine.PointLight"] = cls("PointLight"),
         ["/Script/Icarus.TimeOfDaySubsystem"] = cls("TimeOfDaySubsystem"),
         ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),
@@ -402,7 +466,7 @@ os.clock = function() return E.t end
 function E.load(dir, settings)
     os.execute('mkdir -p "' .. dir .. 'Scripts"')
     os.execute('cp "' .. E.src .. 'Scripts/main.lua" "' .. dir .. 'Scripts/main.lua"')
-    for _, f in ipairs({ "settings.txt", "markers.txt" }) do os.remove(dir .. f) end
+    for _, f in ipairs({ "settings.txt", "markers.txt", "shots.txt" }) do os.remove(dir .. f) end
     os.execute('rm -f "' .. dir .. '"profile_*.txt')
     local f = io.open(dir .. "settings.txt", "w"); f:write(settings or ""); f:close()
     dofile(dir .. "Scripts/main.lua")

@@ -6,8 +6,10 @@ E.src = HERE .. "/../trainer/IcarusTrainer/"
 local OUT = (arg and arg[1]) or (HERE .. "/out/")
 os.execute('mkdir -p "' .. OUT .. '"')
 E.setup()
+E.inHand, E.ground = E.bow, -160
+E.bear.K2_GetActorLocation = function() return { X = 2500, Y = 1500, Z = 0 } end
 E.load(HERE .. "/out/preview/IcarusTrainer/", "menuAnim = false\n")
-E.tick(400)
+E.fire.ChargePower = 1; E.camRot.Pitch = 3; E.wolf.vel = E.vec(-200, 500, 0); E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true); E.tick(400)
 
 local function srgb(c)
     local function f(v) v = math.max(0, math.min(1, v)); return v <= 0.0031308 and v * 12.92 or 1.055 * v ^ (1 / 2.4) - 0.055 end
@@ -62,7 +64,7 @@ end
 
 render("esp-view")
 E.press("INS"); E.tick(3)
-for _, tab in ipairs({ "Visuals", "ESP Style", "Info", "Player", "Navigation", "World", "Keybinds", "Settings" }) do
+for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Navigation", "World", "Keybinds", "Settings" }) do
     E.clickText("^" .. tab .. "$"); E.tick(5)
     local o = render("menu-" .. tab:lower():gsub(" ", "-"))
     io.write(string.format("menu-%s.svg%s\n", tab:lower():gsub(" ", "-"), o > 0 and ("  (" .. o .. " texts past the screen edge)") or ""))
