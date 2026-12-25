@@ -1,7 +1,7 @@
 -- Leaving a world: lua5.4 tests/teardown_test.lua
 -- After a world is freed the trainer must not read, write or call any of its objects.
 local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
-local ON = "menuAnim = false\nkeepOxygen = true\naimOn = true\nkmode_aim = 2\naimPart = 3\nholdTime = 0.2\nnoWait = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\nespCorpse = true\nplrLine = true\n"
+local ON = "menuAnim = false\nkeepOxygen = true\naimOn = true\nkmode_aim = 2\naimPart = 3\nholdTime = 0.2\nnoWait = true\nnoOver = true\nboostOn = true\nbWeight = 100\ndrawSpeed = 3\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\nespCorpse = true\nplrLine = true\n"
 ICT_TEST = {}
 local passed = 0
 local E

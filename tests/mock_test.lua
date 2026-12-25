@@ -247,7 +247,7 @@ T.S.boneRange = 100; only({ plrBones = true }); E.tick(5); check(lines() == 5, "
 T.S.boneRange = 20; E.tick(5); check(lines() == 0, "bone range"); T.S.boneRange = 60
 -- weak spots
 only({ weakSpots = true }); E.tick(10)
-check(lines() == 10, "weak spot circle: " .. lines()); check(E.logHas("weak spots: BP_NPC_Wolf_Character_C %-> CriticalArea_Head\n"), "weak spot names")
+check(lines() == 10, "weak spot circle: " .. lines()); check(E.logHas("head area: BP_NPC_Wolf_Character_C %-> CriticalArea_Head\n"), "weak spot names")
 -- attack timer: notify in an animation inside the montage (starts at 0.5 s), section ends at 3 s
 only({ atkTimer = true })
 E.wolf.Mesh.montage, E.wolf.Mesh.pos = E.montage("AM_Wolf_Bite", { 1.0 }, true), 0.3; E.tick(3)
@@ -379,7 +379,12 @@ do
     S.aimWalls = false; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns > 0, "wall check off"); S.aimWalls = true; E.wall = nil
     E.pc.bShowMouseCursor = true; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "turns in the inventory"); E.pc.bShowMouseCursor = false
     S.freecam = true; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "turns in freecam"); S.freecam = false; E.tick(5)
-    S.aimPart = 2; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 25), 0.2) and near(E.ctrl.Pitch, yawTo(3000, 60), 0.2), "head: " .. E.ctrl.Yaw .. " " .. E.ctrl.Pitch)
+    S.aimPart = 2; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 40), 0.2), "head area: " .. E.ctrl.Yaw)
+    do -- no head area: the head bone
+        local keep = T.ESP.weakOf[w.__class]; T.ESP.weakOf[w.__class] = {}
+        reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 25), 0.2) and near(E.ctrl.Pitch, yawTo(3000, 60), 0.2), "head bone: " .. E.ctrl.Yaw .. " " .. E.ctrl.Pitch)
+        T.ESP.weakOf[w.__class] = keep
+    end
     S.aimPart = 3; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 40), 0.2), "weak spot: " .. E.ctrl.Yaw)
     S.aimPart = 1
     -- players, tames and traders are never a target
@@ -401,6 +406,62 @@ do
     w.loc = E.vec(3000, 300, 0); w.ActorState.CurrentAliveState = 1; E.tick(300); reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "aims at a dead creature")
     w.ActorState.CurrentAliveState = 0; w.loc = old; reset(); E.inHand = nil
     S.aimOn, S.esp, S.espCreature, S.cardOn = false, true, true, true; E.tick(300)
+end
+
+-- a bow that is being reloaded gives a small force: the aim must not go up
+do
+    local S, w = T.S, E.wolf
+    local old = w.loc; w.loc = E.vec(3000, 0, 0); w.vel = nil
+    S.aimOn, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange, S.aimLead, S.shotPath = true, 1, 0, 12, 80, true, false
+    E.inHand = E.bow
+    for _, pw in ipairs({ 0, 0.02, 0.1, 1 }) do
+        E.fire.ChargePower = pw; E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.held.ThumbMouseButton = true; E.tick(40)
+        check(E.ctrl.Pitch > 0.5 and E.ctrl.Pitch < 4, "aim height at draw " .. pw .. ": " .. E.ctrl.Pitch)
+    end
+    E.fire.ChargePower = 0; E.held.ThumbMouseButton = nil; w.loc = old; S.aimOn = false; E.tick(5)
+
+    -- faster draw, both ways the game may calculate it
+    for _, adds in ipairs({ true, false }) do
+        T.SHOT.adds = nil; S.drawSpeed = 1; E.fire.ChargePower = 0; E.tick(20); S.drawSpeed = 3; E.tick(5)
+        local n, g = 0, 0
+        while E.fire.ChargePower < 1 and n < 100 do
+            n = n + 1; g = g + 0.02
+            E.fire.ChargePower = math.min(1, adds and E.fire.ChargePower + 0.02 or g); E.tick(1)
+        end
+        check(n >= 14 and n <= 20, "x3 draw took " .. n .. " of 50 steps"); check(T.SHOT.adds == adds, "way of drawing")
+        E.tick(5); check(E.fire.ChargePower <= 1, "draw above full")
+        E.fire.ChargePower = 0; E.tick(3); check(E.fire.ChargePower == 0, "bow draws by itself")
+    end
+    -- a weaker arrow does not spoil the measurement
+    local k = T.SHOT.load()[T.SHOT.name].k
+    E.fire.ChargePower = 1; E.tick(10)
+    local arrow = E.actor("BP_Arrow_C", 500, 0, 40)
+    E.byClass.IcarusProjectileComponent = { E.U({ Velocity = E.vec(3000, 0, 0), ProjectileGravityScale = 0.5, GetOwner = function() return arrow end }, "IcarusProjectileComponent") }
+    E.camRot.Pitch = 0; E.fire.LastFireTime = 99; E.tick(30)
+    check(E.logHas("bow draw: arrow left with 3000") and T.SHOT.load()[T.SHOT.name].k == k, "measurement changed")
+    E.byClass.IcarusProjectileComponent = nil; S.drawSpeed = 1; E.fire.ChargePower = 0; E.inHand = nil; E.tick(20)
+end
+
+-- overweight and server bonuses ------------------------------------------------
+do
+    local S = T.S
+    S.speed = 1; S.worldSpeed = 1; E.mv.MaxWalkSpeed = 400; E.tick(10)
+    S.noOver = true; E.tick(10)
+    E.bar.OverEncumbered = true; E.mv.MaxWalkSpeed = 200; E.tick(10)
+    check(near(E.mv.MaxWalkSpeed, 400), "host overweight: " .. E.mv.MaxWalkSpeed); check(E.logHas("overweight: true, weight 40, walk speed 200, normal 400 %-> x2.00"), "overweight log")
+    E.bar.OverEncumbered = false; E.mv.MaxWalkSpeed = 400; E.tick(10); check(near(E.mv.MaxWalkSpeed, 400), "speed after overweight " .. E.mv.MaxWalkSpeed)
+    E.AUTH = false; E.world = 1; E.tick(10); E.bar.OverEncumbered = true; E.mv.MaxWalkSpeed = 250; E.tick(30)
+    check(E.world == 1.6 and E.mv.MaxWalkSpeed == 250, "client overweight: " .. E.world)
+    E.bar.OverEncumbered = false; E.mv.MaxWalkSpeed = 400; E.tick(30); check(E.world == 1, "client speed stays"); S.noOver = false
+
+    E.serverOk = true; S.bWeight, S.bMelee = 100, 50; E.tick(100); check(not E.proxy.stat, "asked although it is off")
+    S.boostOn = true; E.tick(120)
+    check(E.stats["BaseWeightCapacity_+%"] == 120 and E.stats["BaseMeleeDamage_+%"] == 50 and E.proxy.stat == 2, "bonuses: " .. tostring(E.proxy.stat))
+    check(E.logHas("stat bonus: BaseWeightCapacity_%+%% %+100 sent, 20 %-> 120: arrived"), "bonus log"); check(E.logHas("stat bonus: Bow draw speed %-> BaseBowChargeSpeed"), "draw stat")
+    for v = 125, 200, 25 do S.bWeight = v; E.tick(5) end; E.tick(100); check(E.stats["BaseWeightCapacity_+%"] == 220 and E.proxy.stat == 3, "slider sent every step")
+    S.boostOn = false; E.tick(120); check(E.stats["BaseWeightCapacity_+%"] == 20 and E.stats["BaseMeleeDamage_+%"] == 0, "bonuses not taken back")
+    E.serverOk = false; S.boostOn = true; E.tick(200); check(E.logHas("20 %-> 20: NOT seen") and E.proxy.stat == 7, "refusal not reported / repeated: " .. E.proxy.stat)
+    S.boostOn = false; E.tick(120); S.bWeight, S.bMelee = 0, 0; E.AUTH = true; E.mv.MaxWalkSpeed = 300; E.tick(5)
 end
 
 -- any key -------------------------------------------------------------------

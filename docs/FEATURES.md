@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.3.2)
+# IcarusTrainer - features (0.4.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -9,7 +9,10 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Visuals | Caves, geysers, hunting clues, dropship, grave, dropped items, corpses | all | `esp scan` |
 | ESP Style | Labels, text, boxes, update rates | all | |
 | ESP Style | Health bar (top / side) and number, bones | all | `bones:` |
-| Combat | Weak spots | all | `weak spots:` |
+| Combat | Circle on the head (`CriticalArea_Head`), the only weak spot shown | all | `head area:` |
+| Combat | Draw the bow faster (`drawSpeed`), own side | all, server decides for clients | `bow draw:` |
+| Player | No slowdown when overweight (`noOver`): host walking speed, client game speed on the own side | all | `overweight:` |
+| Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostOn` off by default | all, server decides | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Combat | Attack timer | all | `attack: montage` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
 | Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default | all | `aim:` |

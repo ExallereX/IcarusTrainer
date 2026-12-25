@@ -155,6 +155,12 @@ function E.setup()
     me.DisableInput = function(self, c) assert(c == E.pc); self.inputOn = false end
     me.EnableInput = function(self, c) self.inputOn = true end
     me.BlockInputActions = false
+    E.stats = { ["BaseWeightCapacity_+%"] = 20, ["BaseMeleeDamage_+%"] = 0, ["BaseProjectileDamage_+%"] = 5, ["BaseBowChargeSpeed_+%"] = 0, ["BaseSwimSpeed_+%"] = 0 }
+    me.StatContainer = U({ GetStat = function(_, en) return E.stats[en.Value:ToString()] end }, "IcarusStatContainer")
+    me.CurrentWeight = 40
+    E.mv = mv
+    E.bar = U({ OverEncumbered = false }, "UMG_EncumbranceBar_C")
+    E.hud.UMG_EncumbranceBar = E.bar
     -- bow in the hand
     E.bow = actor("BP_SkeletalItem_Longbow_C", 0, 0, 0)
     E.fire = U({ LastFireTime = 0, ChargePower = 0, GetLaunchForce = function(self) return 50 + 50 * self.ChargePower end }, "BP_ActionableBehaviour_FireArm_FireController_Charge_C")
@@ -305,7 +311,7 @@ function E.setup()
     pc.SetControlRotation = function(self, r) assert(r.Pitch and r.Yaw and r.Roll == 0); E.ctrl = r; self.turns = (self.turns or 0) + 1 end
     E.axis = {}
     pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
-    E.proxy = U({ Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    E.proxy = U({ Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
 
@@ -375,6 +381,9 @@ function E.setup()
         ["/Script/Engine.Default__KismetSystemLibrary"] = ksl,
         ["/Script/Engine.Default__GameplayStatics"] = gs,
         ["/Script/Engine.Default__SubsystemBlueprintLibrary"] = sub,
+        ["/Script/Icarus.Default__StatsLibrary"] = U({ NumRows = function() return 5 end,
+            IntToName = function(_, i) return str(({ [0] = "BaseSwimSpeed_+%", "BaseWeightCapacity_+%", "BaseMeleeDamage_+%", "BaseProjectileDamage_+%", "BaseBowChargeSpeed_+%" })[i]) end,
+            NameToStruct = function(_, n) return { Value = n } end }, "StatsLibrary"),
         ["/Script/Engine.CameraActor"] = cls("CameraActor"),
         ["/Script/Engine.PostProcessVolume"] = cls("PostProcessVolume"),
         ["/Script/Engine.ShapeComponent"] = cls("ShapeComponent"),

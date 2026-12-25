@@ -64,7 +64,7 @@ end
 
 render("esp-view")
 E.press("INS"); E.tick(3)
-for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Navigation", "World", "Keybinds", "Settings" }) do
+for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
     E.clickText("^" .. tab .. "$"); E.tick(5)
     local o = render("menu-" .. tab:lower():gsub(" ", "-"))
     io.write(string.format("menu-%s.svg%s\n", tab:lower():gsub(" ", "-"), o > 0 and ("  (" .. o .. " texts past the screen edge)") or ""))

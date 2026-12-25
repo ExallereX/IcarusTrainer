@@ -13,10 +13,11 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - No game call in `UI.onMapChange`. Every new cached object must be dropped there.
 - The world is huge: never add a FindAllOf outside `ESP.SRC` / `SHOT.learn`.
 - Survival, movement values and time of day only with authority. Whole game speed also as a client, on the own side only (user, 25 Dec); `Cheat_SetServerTimeDilation` changes it for everybody and is not used. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
-- Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` is used, behind "Client: ask the server instead" (off by default). Account currency and talents are not touched.
+- Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` ("Client: ask the server instead") and `Cheat_AddStat` (tab Bonuses, user 25 Dec) are used, both off by default. Account currency and talents are not touched.
 - `SetIgnoreMoveInput` does not stop walking here: freecam uses `DisableInput` on the pawn (`FC.hold`).
 - Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
 - Hits: a client only reports what it hit (`Server_OwningClientActionableHit`), no damage number. Never set `InteractHoldTime` to 0, a 0 s timer does not fire.
+- A bow reports a small `GetLaunchForce` while it is drawn or reloaded: aim with `SHOT.aimForce` (full draw), never with `SHOT.force`.
 - Aim assist targets `IcarusNPCGOAPCharacter` only, never players.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.3.2"
+local VERSION = "0.4.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,6 +59,8 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
+    -- server stat bonuses (test), overweight, bow draw
+    boostOn = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, drawSpeed = 1.0,
     -- aim assist (creatures only)
     aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
     -- navigation
@@ -97,6 +99,7 @@ local BINDABLE = {
     { id = "aimOn",       name = "Aim assist on / off", kind = "bool" },
     { id = "aim",         name = "Aim at creature",     kind = "held" },
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
+    { id = "noOver",      name = "No overweight slowdown", kind = "bool" },
     { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
@@ -1230,7 +1233,7 @@ function ESP.bones(e)
     return true
 end
 
--- Weak spots: the game's own CriticalArea_* / CritArea_* components (the *Resist* ones are armour).
+-- Weak spot: the head only (user, 25 Dec), the game's own CriticalArea_Head component (*Resist* = armour).
 -- Their names are read once per class; a component property has the name of its component.
 ESP.weakOf = {}
 function ESP.weakNames(a, cn)
@@ -1245,11 +1248,11 @@ function ESP.weakNames(a, cn)
     for _, c in ipairs(toList(arr)) do
         if valid(c) then
             local okN, n = pcall(function() return c:GetFName():ToString() end)
-            if okN and n:lower():find("^crit") and not n:lower():find("resist") then t[#t + 1] = n end
+            if okN and n:lower():find("^crit") and n:lower():find("head") and not n:lower():find("resist") then t[#t + 1] = n end
         end
     end
     ESP.weakOf[cn] = t
-    log("weak spots: %s -> %s", cn, #t > 0 and table.concat(t, ", ") or "none")
+    log("head area: %s -> %s", cn, #t > 0 and table.concat(t, ", ") or "none")
     return t
 end
 function ESP.weak(e)
@@ -1621,6 +1624,146 @@ function PM.interact(pawn)
         logOnce("noWait", "pick-up wait cleared (the game had set it to %.2f)", t)
     end
 end
+-- Overweight: the game lowers MaxWalkSpeed. PM.over = how much faster it takes to walk as before.
+-- The normal speed is remembered while the weight bar says "not overloaded"; sprinting apart.
+PM.over, PM.normal = 1, {}
+function PM.overTick(pawn, mv)
+    local bar = S.noOver and UI.sub(UI.host, "UMG_EncumbranceBar")
+    if not bar then PM.over = 1; return end
+    local base = PM.f.walk and PM.f.walk.obj == addr(mv) and PM.f.walk.base or tonumber(mv.MaxWalkSpeed)
+    if PM.f.walk and tonumber(mv.MaxWalkSpeed) and math.abs(mv.MaxWalkSpeed - (PM.f.walk.wrote or 0)) > 0.5 then base = mv.MaxWalkSpeed end
+    if not base or base <= 0 then PM.over = 1; return end
+    local heavy, run = UI.yes(bar.OverEncumbered), UI.yes(mv.bWantsToSprint) and "run" or "walk"
+    if not heavy then
+        -- made up = exactly the normal speed, so the game writing the normal speed looks like no change
+        if PM.heavy and PM.over > 1 and PM.f.walk and PM.normal[run] and math.abs(mv.MaxWalkSpeed - PM.f.walk.wrote) < 0.5 then
+            base = PM.normal[run]
+            PM.f.walk.base = base
+        end
+        PM.normal[run] = base
+        PM.shared("n_" .. run, base)
+        PM.over = 1
+    else
+        local n = PM.normal[run] or PM.shared("n_" .. run)
+        PM.over = n and clamp(n / base, 1, 3) or 1
+        PM.overMiss = not n
+    end
+    if heavy ~= PM.heavy then
+        PM.heavy = heavy
+        log("overweight: %s, weight %s, %s speed %.0f, normal %.0f -> x%.2f", tostring(heavy), tostring(tonumber(pawn.CurrentWeight)), run, base, PM.normal[run] or 0, PM.over)
+    end
+end
+
+-- Stat bonuses through the game's own request Cheat_AddStat on the network proxy (the same way as
+-- the teleport request the server accepted). Own character only. The stat is read before and after,
+-- so the log says whether it arrived. sent = what the server already got; kept over a mod restart.
+PM.BOOST = {
+    { k = "bWeight", name = "BaseWeightCapacity_+%", label = "Carry weight" },
+    { k = "bMelee",  name = "BaseMeleeDamage_+%", label = "Melee damage" },
+    { k = "bShot",   name = "BaseProjectileDamage_+%", label = "Arrow / bullet damage" },
+    { k = "bDraw",   find = { "chargespeed", "drawspeed" }, label = "Bow draw speed" },
+}
+function PM.boostNames()                                         -- all stat names of the game, 30 per frame
+    local L = PM.names
+    if L and L.done then return true end
+    local lb = lib("/Script/Icarus.Default__StatsLibrary")
+    if not valid(lb) then return false end
+    if not L then
+        L = { n = 0, i = 0, list = {}, set = {} }
+        PM.names = L
+        pcall(function() L.n = math.min(tonumber(lb:NumRows()) or 0, 5000) end)
+    end
+    for _ = 1, 30 do
+        if L.i >= L.n then break end
+        local ok, n = pcall(function() return toStr(lb:IntToName(L.i)) end)
+        if ok and n and n ~= "None" then L.list[#L.list + 1] = n; L.set[n] = true end
+        L.i = L.i + 1
+    end
+    if L.i < L.n then return false end
+    L.done = true
+    local f = io.open(modDir .. "stats.txt", "w")
+    if f then f:write(table.concat(L.list, "\n"), "\n"); f:close() end
+    log("stat names: %d of %d rows, written to stats.txt", #L.list, L.n)
+    for _, b in ipairs(PM.BOOST) do
+        b.stat = b.name and L.set[b.name] and b.name or nil
+        for _, w in ipairs(b.find or {}) do
+            for _, n in ipairs(L.list) do
+                if not b.stat and n:lower():find(w, 1, true) and n:sub(-3) == "_+%" then b.stat = n end
+            end
+        end
+        log("stat bonus: %s -> %s", b.label, b.stat or "not found")
+    end
+    return true
+end
+function PM.boostTick(pc, pawn, now)
+    local B = PM.bs
+    if now < (PM.bsAt or 0) then return end
+    if not S.boostOn and not (B and B.any) and (PM.shared("bs_any") or 0) == 0 then PM.bsAt = now + 1; return end
+    if not PM.boostNames() then return end
+    PM.bsAt = now + 0.2
+    local box, px = UI.sub(pawn, "StatContainer"), UI.sub(pc, "BP_NetworkProxyComponent")
+    local lb = lib("/Script/Icarus.Default__StatsLibrary")
+    if not box or not px then return end
+    local function stat(name)
+        local v
+        local ok, en = pcall(function() return lb:NameToStruct(FName(name)) end)
+        if not ok or not en then return nil end
+        pcall(function() v = tonumber(box:GetStat(en)) end)
+        return v, en
+    end
+    if not B or B.pawn ~= addr(pawn) then                        -- new character or restart: did the server keep the bonus?
+        B = { pawn = addr(pawn), any = false }
+        PM.bs = B
+        for _, b in ipairs(PM.BOOST) do
+            b.sent, b.want, b.wait = 0, nil, nil
+            local old, base = PM.shared("bs_" .. b.k) or 0, PM.shared("bb_" .. b.k) or 0
+            if b.stat and old > 0 then
+                local v = stat(b.stat)
+                if v and v >= base + old * 0.9 then b.sent = old end
+                log("stat bonus: %s is %s, the server %s", b.stat, tostring(v), b.sent > 0 and "kept it" or "lost it")
+            end
+        end
+    end
+    local any = false
+    for _, b in ipairs(PM.BOOST) do
+        if b.stat then
+            local want = S.boostOn and math.floor(S[b.k]) or 0
+            if want ~= b.want then b.want, b.at = want, now + 1 end      -- the slider has to rest for a second
+            if b.wait then
+                if now >= b.wait then
+                    local v = stat(b.stat)
+                    b.wait = nil
+                    b.ok = v ~= nil and b.before ~= nil and math.abs(v - b.before - b.diff) < math.max(1, math.abs(b.diff) * 0.1)
+                    log("stat bonus: %s %+d sent, %s -> %s: %s", b.stat, b.diff, tostring(b.before), tostring(v), b.ok and "arrived" or "NOT seen")
+                    toast(b.label .. (b.ok and (b.sent > 0 and " +" .. b.sent .. "% active" or " back to normal") or ": the server did not confirm it"))
+                end
+            elseif want ~= b.sent and now >= b.at then
+                local v, en = stat(b.stat)
+                if en then
+                    b.before, b.diff = v, want - b.sent
+                    if b.sent == 0 then PM.shared("bb_" .. b.k, v or 0) end
+                    local ok, err = pcall(function() px:Cheat_AddStat(en, b.diff) end)
+                    if not ok then log("stat bonus: request failed: %s", tostring(err)) end
+                    b.sent, b.wait = want, now + 2
+                    PM.shared("bs_" .. b.k, want)
+                end
+            end
+            if b.sent ~= 0 or b.wait then any = true end
+        end
+    end
+    B.any = any
+    PM.shared("bs_any", any and 1 or 0)
+end
+function PM.boostText()
+    if not S.boostOn then return "Off. Test: asks the server for a bonus on you." end
+    if not (PM.names and PM.names.done) then return "Reading the stat names..." end
+    local t = {}
+    for _, b in ipairs(PM.BOOST) do
+        if not b.stat then t[#t + 1] = b.label .. ": stat not found"
+        elseif (b.sent or 0) ~= 0 and not b.wait then t[#t + 1] = b.label .. (b.ok == false and ": not confirmed" or ": active") end
+    end
+    return #t > 0 and table.concat(t, ", ") or "Move a slider, it is sent after a second."
+end
 PM.STATS = {
     { k = "keepHealth",  cur = "Health",      max = "GetMaxHealth",  set = "SetHealth" },
     { k = "keepStamina", cur = "Stamina",     max = "GetMaxStamina", set = "SetStamina" },
@@ -1647,8 +1790,9 @@ function PM.tick(pawn, now, auth)
     PM.nextTick = now + 0.2
     local mv = UI.sub(pawn, "CharacterMovement")
     if mv then
+        PM.overTick(pawn, mv)
         local sp = auth and val("speed") or 1
-        PM.mul("walk", mv, "MaxWalkSpeed", sp)
+        PM.mul("walk", mv, "MaxWalkSpeed", auth and sp * PM.over or 1)
         PM.mul("crouch", mv, "MaxWalkSpeedCrouched", sp)
         PM.mul("swim", mv, "MaxSwimSpeed", sp)
         PM.mul("jump", mv, "JumpZVelocity", auth and val("jump") or 1)
@@ -1666,6 +1810,7 @@ end
 -- The game may use the value itself (slow motion), so it is only written again when it stands at 1.
 function PM.worldTick(pc, now, auth, off)
     local want = off and 1 or val("worldSpeed")
+    if not auth and not off and PM.over > 1 then want = math.floor(want * PM.over * 20 + 0.5) / 20 end      -- a client can't change the walking speed itself
     if want == 1 and not PM.ws then PM.pull = nil; return end
     if not auth and not off then PM.pullCheck(now, want) end
     if PM.ws == want and now < (PM.wsAt or 0) then return end
@@ -2189,7 +2334,7 @@ end
 -- much it drops is measured from your own first shot and kept per weapon in shots.txt.
 ------------------------------------------------------------------------------
 local SHOT = { file = modDir .. "shots.txt", next = 0, col = hx("#7dff5a") }
-function SHOT.forget() SHOT.item, SHOT.ctl, SHOT.pts, SHOT.hit, SHOT.seek, SHOT.last, SHOT.known = nil, nil, nil, nil, nil, nil, nil end
+function SHOT.forget() SHOT.item, SHOT.ctl, SHOT.pts, SHOT.hit, SHOT.seek, SHOT.last, SHOT.known, SHOT.dr = nil, nil, nil, nil, nil, nil, nil, nil end
 function SHOT.load()
     if SHOT.db then return SHOT.db end
     SHOT.db = {}
@@ -2235,11 +2380,45 @@ function SHOT.weapon(pawn, now)
     elseif #names > 0 then logOnce("shot" .. SHOT.name, "shot: %s is no firearm (%s)", SHOT.name, table.concat(names, ", ")) end
     return best
 end
+-- The force the aim counts on. A bow gives a small force while it is being drawn or reloaded: with
+-- that the arrow would need seconds and the aim went far above the target. So: the full draw.
+function SHOT.aimForce(d)
+    local full = math.max(d.max or 0, SHOT.known == SHOT.name and SHOT.maxF or 0)
+    if SHOT.charged or SHOT.force < full * 0.5 then return math.max(full, SHOT.force) end
+    return SHOT.force
+end
+-- Faster draw: ChargePower rises by itself while the bow is drawn; what the game added is
+-- multiplied. The first write jumps ahead a little to see whether the game adds to our value or
+-- calculates its own from the time (then its value is multiplied instead).
+function SHOT.draw2(c)
+    local mult = S.drawSpeed
+    local p = tonumber(c.ChargePower)
+    if not p then return end
+    local D = SHOT.dr
+    if mult <= 1 or p < 0.01 then SHOT.dr = nil; return end
+    if not D then D = { raw = p, first = p, at = os.clock() }; SHOT.dr = D
+    elseif p == D.w then return                                  -- the game did not touch it this frame
+    elseif D.probe then
+        D.probe = nil
+        SHOT.adds = p >= D.w
+        log("bow draw: game power %.3f, set %.3f, next %.3f -> the game %s", D.first, D.w, p, SHOT.adds and "adds to it" or "sets its own value")
+        D.raw = SHOT.adds and D.first + (p - D.w) or p
+    elseif SHOT.adds then D.raw = D.raw + math.max(0, p - D.w)
+    else D.raw = p end
+    if D.raw > 1.5 then logOnce("drawScale", "bow draw: power above 1 (%.2f), left alone", D.raw); return end
+    if p >= 1 and (D.w == nil or p >= D.w) then D.w = p; return end
+    local want
+    if SHOT.adds == nil then D.probe = true; want = math.min(1, p + 0.2)
+    else want = math.min(1, D.raw * mult) end
+    if want > p then c.ChargePower = want; D.w = tonumber(c.ChargePower) else D.w = p end
+end
 function SHOT.tick(pc, pawn, now)
-    if not (S.shotPath or (S.aimOn and S.aimLead)) then if SHOT.item then SHOT.forget() end return end
+    if not (S.shotPath or (S.aimOn and S.aimLead) or S.drawSpeed > 1) then if SHOT.item then SHOT.forget() end return end
     local c = SHOT.weapon(pawn, now)
     if not c then SHOT.pts = nil; return end
     local charged = className(c):lower():find("charge") ~= nil
+    SHOT.charged = charged
+    if charged then SHOT.draw2(c) end
     local d = SHOT.load()[SHOT.name]
     if now >= SHOT.next then
         SHOT.next = now + 0.06
@@ -2284,6 +2463,11 @@ function SHOT.learn(q)
         end) end
     end
     if not best or not q.force then return false end
+    local known = SHOT.load()[SHOT.name]
+    if S.drawSpeed > 1 and known then                            -- the server may have fired it with less power: never a new measurement
+        log("bow draw: arrow left with %.0f cm/s, expected %.0f", best.sp, q.force * known.k)
+        return true
+    end
     SHOT.load()[SHOT.name] = { k = best.sp / q.force, g = best.g, max = SHOT.maxF }
     SHOT.save()
     log("shot: %s force %.1f -> %.0f cm/s, gravity x%.2f", SHOT.name, q.force, best.sp, best.g)
@@ -2338,20 +2522,10 @@ ESP.extra[#ESP.extra + 1] = SHOT.draw
 UI.AIM = { next = 0 }
 function UI.AIM.point(e)
     local a = e.actor
-    if S.aimPart == 3 then
-        local best, bc
-        for _, n in ipairs(ESP.weakNames(a, e.cn)) do
-            local c = UI.sub(a, n)
-            local ok, l = pcall(function() return c and c:K2_GetComponentLocation() end)
-            if ok and l and l.X then
-                local dx, dy, dz = l.X - Cam.x, l.Y - Cam.y, l.Z - Cam.z
-                local cs = (dx * Cam.fx + dy * Cam.fy + dz * Cam.fz) / math.max(1, vlen(dx, dy, dz))
-                if not bc or cs > bc then best, bc = l, cs end
-            end
-        end
-        if best then return best.X, best.Y, best.Z end
-    end
-    if S.aimPart >= 2 then                                       -- head; also when a creature has no weak spot
+    if S.aimPart >= 2 then                                       -- 3 = "weak spot" of older settings files
+        local c = UI.sub(a, ESP.weakNames(a, e.cn)[1] or "")
+        local okc, lc = pcall(function() return c and c:K2_GetComponentLocation() end)
+        if okc and lc and lc.X then return lc.X, lc.Y, lc.Z end
         local mesh = UI.sub(a, "Mesh")
         local set = mesh and ESP.boneSet(mesh)
         if set and set.head == nil then
@@ -2394,6 +2568,7 @@ function UI.AIM.pick(pawn)
 end
 function UI.AIM.tick(pc, pawn, now)
     local A = UI.AIM
+    if S.aimPart == 3 then S.aimPart = 2 end                     -- "weak spot" of 0.3.x
     local dt = clamp(now - (A.last or now), 0, 0.1)
     A.last = now
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
@@ -2412,13 +2587,13 @@ function UI.AIM.tick(pc, pawn, now)
     local x, y, z = A.point(e)
     if not x then return end
     local d = SHOT.ctl and SHOT.name and SHOT.load()[SHOT.name]
-    if S.aimLead and d and SHOT.force then                        -- measured weapon: flight time and drop
-        local sp, vx, vy, vz = SHOT.force * d.k, 0, 0, 0
+    if S.aimLead and d and SHOT.force and d.k * SHOT.force > 0 then                        -- measured weapon: flight time and drop
+        local sp, vx, vy, vz = SHOT.aimForce(d) * d.k, 0, 0, 0
         pcall(function() local v = e.actor:GetVelocity(); vx, vy, vz = v.X, v.Y, v.Z end)
         if sp > 300 then
             local px, py, pz, t = x, y, z, 0
             for _ = 1, 3 do
-                t = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 4)
+                t = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 3)
                 px, py, pz = x + vx * t, y + vy * t, z + vz * t + 490 * d.g * t * t
             end
             x, y, z = px, py, pz
@@ -2541,9 +2716,10 @@ end
 local TABS = {
     { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
-    { id = "combat",   name = "Combat",     title = "Weak spots, attack timer and prediction" },
+    { id = "combat",   name = "Combat",     title = "Head, aim, bow, attack timer and prediction" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
+    { id = "boost",    name = "Bonuses",    title = "Stat bonuses from the server (test)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
     { id = "keys",     name = "Keybinds",   title = "Keys for features" },
@@ -3007,13 +3183,13 @@ local function cardsFor(id)
         }
     elseif id == "combat" then
         return {
-            { title = "WEAK SPOTS", items = {
-                { t = "toggle", k = "weakSpots", label = "Red circle on critical areas" },
+            { title = "HEAD", items = {
+                { t = "toggle", k = "weakSpots", label = "Red circle on the head (weak spot)" },
                 { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
             } },
             { title = "AIM ASSIST", items = {
                 { t = "toggle", k = "aimOn", label = "Aim at creatures while the key is held" },
-                { t = "seg", k = "aimPart", label = "Aim at", cols = 3, opts = { { 1, "Body" }, { 2, "Head" }, { 3, "Weak spot" } } },
+                { t = "seg", k = "aimPart", label = "Aim at", cols = 2, opts = { { 1, "Body" }, { 2, "Head" } } },
                 { t = "slider", k = "aimSmooth", label = "Smoothing", min = 0, max = 97, step = 1, fmt = "%d%%" },
                 { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
                 { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
@@ -3025,6 +3201,10 @@ local function cardsFor(id)
                 { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
                 { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
                 { t = "text", text = "ATTACK without a time = hit moment not found." },
+            } },
+            { title = "BOW", items = {
+                { t = "slider", k = "drawSpeed", label = "Draw faster (your side)", min = 1, max = 5, step = 0.5, fmt = "x%.1f" },
+                { t = "text", text = "As a client the server may fire a weaker arrow." },
             } },
             { title = "SHOT PATH", items = {
                 { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
@@ -3089,9 +3269,32 @@ local function cardsFor(id)
                 { t = "toggle", k = "noWait", label = "No wait between pick-ups" },
                 { t = "text", text = "As a client the host may refuse far or fast actions." },
             } },
+            { title = "WEIGHT", items = {
+                { t = "toggle", k = "noOver", label = "No slowdown when overweight" },
+                { t = "text", text = function()
+                    if PM.heavy and PM.overMiss then return "Normal speed unknown: walk once without overweight." end
+                    return PM.over > 1 and string.format("Overweight, made up with x%.2f.", PM.over) or "Client: speeds up your side while overweight."
+                end },
+            } },
             { title = "BACKPACK", items = {
                 { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
                 { t = "button", label = "Sort backpack", fn = function() withPawn(PM.sort) end },
+            } },
+        }
+    elseif id == "boost" then
+        return {
+            { title = "SERVER BONUSES (TEST)", items = {
+                { t = "toggle", k = "boostOn", label = "Ask the server for bonuses" },
+                { t = "slider", k = "bWeight", label = "Carry weight", min = 0, max = 500, step = 25, fmt = "+%d%%" },
+                { t = "slider", k = "bMelee", label = "Melee damage", min = 0, max = 500, step = 25, fmt = "+%d%%" },
+                { t = "slider", k = "bShot", label = "Arrow / bullet damage", min = 0, max = 500, step = 25, fmt = "+%d%%" },
+                { t = "slider", k = "bDraw", label = "Bow draw speed", min = 0, max = 300, step = 25, fmt = "+%d%%" },
+                { t = "text", text = PM.boostText },
+            } },
+            { title = "HOW IT WORKS", items = {
+                { t = "text", text = "Sends the game's own cheat request, like the teleport." },
+                { t = "text", text = "Only your character. Switch off = bonus taken back." },
+                { t = "text", text = "UE4SS.log says 'arrived' or 'NOT seen' per bonus." },
             } },
         }
     elseif id == "nav" then
@@ -3909,6 +4112,7 @@ function UI.onMapChange(why)
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
     PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
+    PM.bs, PM.over, PM.heavy = nil, 1, nil
     UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
@@ -4034,6 +4238,7 @@ local function gameTick()
     UI.timed("holdKeys", pollHoldKeys, pc)
     UI.timed("player", PM.tick, pawn, now, M.auth)
     UI.timed("interact", PM.interact, pawn)
+    UI.timed("boost", PM.boostTick, pc, pawn, now)
     UI.timed("world", VIS.tick, pc, pawn, now, M.auth)
     UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)
     UI.timed("shot", SHOT.tick, pc, pawn, now)
