@@ -286,7 +286,19 @@ E.fire.ChargePower = 0; E.inHand = nil; off(); E.tick(20); check(lines() == 0 an
 -- whole game speed: host only, back to 1
 T.S.worldSpeed = 2; E.tick(5); check(E.world == 2, "whole game speed")
 E.world = 0.2; E.tick(30); check(E.world == 0.2, "the game's slow motion overwritten"); E.world = 1; E.tick(30); check(E.world == 2, "speed not set again")
-E.AUTH = false; E.tick(5); check(E.world == 1, "client keeps the game speed"); E.AUTH = true; T.S.worldSpeed = 1; E.tick(5)
+T.S.worldSpeed = 1; E.tick(5); check(E.world == 1, "speed not back")
+-- client: own side only; the server's value comes back afterwards
+E.AUTH, E.world = false, 1; E.tick(5); T.S.worldSpeed = 1.5; E.tick(5)
+check(E.world == 1.5 and E.logHas("whole game speed as client %(this side only%)"), "client game speed")
+check(E.mv.MaxWalkSpeed == 300 and E.me.CustomTimeDilation == 1, "client movement values changed")
+for i = 1, 330 do E.me.loc = E.vec(i * 10, 0, 0); E.tick(1) end
+check(E.logHas("x1.5, set back by the server 0 times"), "pull-back counted while walking normally")
+T.S.worldSpeed = 2; E.tick(1)
+do local x = 0; for i = 1, 330 do x = x + 20; if i % 40 == 0 then x = x - 300 end; E.me.loc = E.vec(x, 0, 0); E.tick(1) end end
+check(E.logHas("x2.0, set back by the server [5-9] times") and E.logHas("The server pulls you back"), "pull-back not reported")
+E.me.loc = E.vec(0, 0, 0); T.S.worldSpeed = 1; E.tick(5); check(E.world == 1, "client speed not back")
+E.world = 2; T.S.worldSpeed = 3; E.tick(5); check(E.world == 3, "over the host's value"); T.S.worldSpeed = 1; E.tick(5); check(E.world == 2, "host's speed not back: " .. E.world)
+E.world = 1; E.AUTH = true; E.tick(5)
 
 -- freecam: character input off, marker, start point, input back
 T.S.freecam = true; E.tick(3)

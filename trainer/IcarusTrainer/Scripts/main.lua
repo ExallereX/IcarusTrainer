@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.3.0"
+local VERSION = "0.3.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -91,7 +91,7 @@ local BINDABLE = {
     { id = "speed",       name = "Move speed",          kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
     { id = "jump",        name = "Jump height",         kind = "num", neutral = 1.0, fmt = "x%.2f", host = true },
     { id = "timeScale",   name = "Time speed",          kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
-    { id = "worldSpeed",  name = "Whole game speed",    kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
+    { id = "worldSpeed",  name = "Whole game speed",    kind = "num", neutral = 1.0, fmt = "x%.1f" },
     { id = "npcBones",    name = "Creature bones",      kind = "bool" },
     { id = "shotPath",    name = "Shot path",           kind = "bool" },
     { id = "aimOn",       name = "Aim assist on / off", kind = "bool" },
@@ -1647,21 +1647,52 @@ function PM.tick(pawn, now, auth)
     PM.reach(getPC(), pawn, val("reach"))
     if auth then PM.refill(pawn) end
 end
--- Whole game speed (host / solo): the engine's world time dilation. The game may use it itself
--- (slow motion), so it is only written again when it stands at 1.
-function PM.worldTick(pc, now, auth)
-    local want = auth and val("worldSpeed") or 1
-    if want == 1 and not PM.ws then return end
+-- Whole game speed: the engine's world time dilation. Host / solo: the server sends it to everybody.
+-- Client: only this game runs faster (own character and animations); the server decides whether it
+-- accepts the faster movement, PM.pullCheck counts how often it sets the character back.
+-- The game may use the value itself (slow motion), so it is only written again when it stands at 1.
+function PM.worldTick(pc, now, auth, off)
+    local want = off and 1 or val("worldSpeed")
+    if want == 1 and not PM.ws then PM.pull = nil; return end
+    if not auth and not off then PM.pullCheck(now, want) end
     if PM.ws == want and now < (PM.wsAt or 0) then return end
     PM.wsAt = now + 1
     local g = lib("/Script/Engine.Default__GameplayStatics")
     local cur
     pcall(function() cur = tonumber(g:GetGlobalTimeDilation(pc)) end)
-    if PM.ws ~= want or (cur and math.abs(cur - 1) < 0.001) then
-        local ok, err = pcall(function() g:SetGlobalTimeDilation(pc, want) end)
-        if PM.ws ~= want then log("whole game speed: %s -> x%.1f %s", tostring(cur), want, ok and "" or tostring(err)) end
+    if not cur then return end
+    if not PM.ws then                                            -- the server's own value (a host can use this slider too)
+        local w = PM.shared("ws")                                -- left over from a restart of the mod: not the server's
+        PM.wsBase = (auth or (w and w ~= 1 and math.abs(w - cur) < 0.01)) and 1 or cur
+    elseif not auth and math.abs(cur - PM.ws) > 0.01 then PM.wsBase = cur end
+    if PM.ws ~= want or math.abs(cur - 1) < 0.001 then
+        local set = want == 1 and PM.wsBase or want
+        local ok, err = pcall(function() g:SetGlobalTimeDilation(pc, set) end)
+        if PM.ws ~= want then log("whole game speed%s: %.2f -> x%.1f %s", auth and "" or " as client (this side only)", cur, set, ok and "" or tostring(err)) end
+        PM.shared("ws", want)
     end
     PM.ws = want ~= 1 and want or nil
+end
+function PM.pullCheck(now, want)
+    if PM.pull and PM.pull.done and PM.pull.want == want then return end
+    local pawn = getPawn()
+    local x, y, z
+    if pawn and not S.freecam then x, y, z = actorLoc(pawn) end
+    if not x then PM.pull = nil; return end
+    local p = PM.pull
+    if not p or p.want ~= want then p = { want = want, at = now, n = 0 }; PM.pull = p end
+    if p.x then
+        local dx, dy = x - p.x, y - p.y
+        local d = vlen(dx, dy, 0)
+        if d > 60 and p.dx and dx * p.dx + dy * p.dy < 0 then p.n = p.n + 1        -- a jump against the walking direction
+        elseif d > 1 then p.dx, p.dy = dx, dy end
+    end
+    p.x, p.y = x, y
+    if not p.done and now - p.at > 15 then
+        p.done = true
+        log("whole game speed as client: x%.1f, set back by the server %d times in 15 s", want, p.n)
+        if p.n >= 4 then toast("The server pulls you back - try a lower game speed") end
+    end
 end
 -- everything back to the game's values (reload, pawn swap)
 function PM.restore(pawn)
@@ -3027,7 +3058,8 @@ local function cardsFor(id)
                 { t = "slider", k = "jump", label = "Jump height", min = 0.5, max = 4, step = 0.05, fmt = "x%.2f", host = true },
                 { t = "slider", k = "gravity", label = "Gravity", min = 0.1, max = 2, step = 0.05, fmt = "x%.2f", host = true },
                 { t = "slider", k = "timeScale", label = "Time speed (you only)", min = 1, max = 3, step = 0.1, fmt = "x%.1f", host = true },
-                { t = "slider", k = "worldSpeed", label = "Whole game speed (everyone)", min = 0.1, max = 5, step = 0.1, fmt = "x%.1f", host = true },
+                { t = "slider", k = "worldSpeed", label = "Whole game speed", min = 0.1, max = 5, step = 0.1, fmt = "x%.1f" },
+                { t = "text", text = function() return M.auth and "Host: whole game speed is for everyone." or "Client: whole game speed is only on your side." end },
                 { t = "button", label = "Reset movement", fn = function()
                     S.speed, S.jump, S.gravity, S.timeScale, S.worldSpeed = 1, 1, 1, 1, 1; saveSoon(); toast("Movement back to normal") end },
                 { t = "text", text = function() return string.format("Speed now: %.1f m/s", PM.speedNow(getPawn())) end },
@@ -3855,7 +3887,7 @@ function UI.onMapChange(why)
     ESP.pnames, ESP.mem = {}, {}
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
-    PM.f, PM.ws = {}, nil
+    PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
     UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
@@ -4058,7 +4090,7 @@ reloadTrainer = function()
     if pc and pawn then pcall(FC.stop, pc, pawn) end
     if pawn then pcall(PM.restore, pawn) end
     if pc and pawn then pcall(VIS.restore, pc, pawn) end
-    if pc and PM.ws then pcall(PM.worldTick, pc, os.clock() + 100, false) end
+    if pc and PM.ws then pcall(PM.worldTick, pc, os.clock() + 100, false, true) end
     pcall(UI.hideWorld)
     pcall(hideGui)
     pcall(function() UI.root:RemoveChild(UI.canvas) end)

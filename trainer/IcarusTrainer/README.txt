@@ -1,4 +1,4 @@
-IcarusTrainer 0.3.0  -  ICARUS (Steam), needs UE4SS 4.0.0
+IcarusTrainer 0.3.1  -  ICARUS (Steam), needs UE4SS 4.0.0
 
 INSTALL
   Either run IcarusTrainer-Installer.exe, or copy the folder IcarusTrainer to
@@ -11,8 +11,9 @@ KEYS
   All keys can be changed in the Keybinds tab: keyboard, mouse, wheel, Shift/Ctrl/Alt, gamepad.
 
 HOST / SOLO ONLY
-  Survival refill, movement, game speed and time of day. On a friend's server or a
+  Survival refill, movement and time of day. On a friend's server or a
   dedicated server they are greyed out.
+  Whole game speed works there on your side only.
 
 FILES (next to this file)
   settings.txt, markers.txt (waypoints), shots.txt (measured weapons), profile_<name>.txt

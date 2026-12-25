@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.3.0)
+# IcarusTrainer - features (0.3.1)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -14,7 +14,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
 | Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default | all | `aim:` |
 | Combat | Creature movement line | all | |
-| Player | Whole game speed | host, solo | `whole game speed:` |
+| Player | Whole game speed | host, solo: everyone; client: own side only | `whole game speed:` |
 | Info | Background strength of both panels (`infoBg`, 80) | all | |
 | Info | Stats with time left, temperature, clock, biome, creature card | all | `info:` |
 | Player | Keep health / stamina / oxygen / food / water full | host, solo | `SetOxygen: ...` |
@@ -36,4 +36,5 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 - **Aim assist:** turns the view to the wild creature nearest to the crosshair (players, tames and traders are never a target). Smoothing 0% = instant. Lead and drop only with a weapon the shot path has measured. Off while the menu, the inventory or the freecam is open.
 - **Interact reach:** `RegisterForViewTraces(character, distance)` on the controller plus `InteractionTraceDistance`.
 - **Keys:** keys UE4SS knows are pressed to bind them; Shift / Ctrl / Alt, wheel and gamepad are clicked in the list. Symbol keys are named after a US keyboard. Esc, Insert and F8 can't be bound.
+- **Whole game speed as a client:** local world time dilation. Creatures, crafting and the clock belong to the server and keep their speed. After 15 s the log says how often the server set the character back.
 - **Attack timer:** damage notifies of the running animation. "ATTACK" without a time = no such notify found.

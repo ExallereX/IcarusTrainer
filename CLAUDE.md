@@ -12,7 +12,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - A property the class does not have comes back as an empty object; any call on it except `IsValid` crashes. Check with `UI.isA` first, follow objects with `UI.sub`.
 - No game call in `UI.onMapChange`. Every new cached object must be dropped there.
 - The world is huge: never add a FindAllOf outside `ESP.SRC` / `SHOT.learn`.
-- Survival, movement and time only with authority. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
+- Survival, movement values and time of day only with authority. Whole game speed also as a client, on the own side only (user, 25 Dec); `Cheat_SetServerTimeDilation` changes it for everybody and is not used. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
 - Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` is used, behind "Client: ask the server instead" (off by default). Account currency and talents are not touched.
 - `SetIgnoreMoveInput` does not stop walking here: freecam uses `DisableInput` on the pawn (`FC.hold`).
 - Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
