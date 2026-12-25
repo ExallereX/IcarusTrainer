@@ -144,6 +144,13 @@ check(E.regs[E.me] == 900 and E.regs[E.bow] == 800 and E.pc.regCalls == 1, "reac
 check(E.logHas("reach: trace distance 900 registered"), "reach not in the log")
 E.me.CachedActiveInteractableHit = { bBlockingHit = 1, Distance = 610 }; E.tick(10)
 check(E.logHas("reach works: usable object at 610"), "far object not reported")
+-- hold time and wait between pick-ups: own side, so as a client too
+T.S.holdTime = 0.2; E.me.NextAllowedInteractTime = 77.5; E.tick(10)
+check(near(E.me.InteractHoldTime, 0.1) and near(E.me.AltInteractHoldTime, 0.16), "hold time: " .. E.me.InteractHoldTime)
+check(E.me.NextAllowedInteractTime == 77.5, "wait cleared although it is off")
+T.S.noWait = true; E.tick(1); check(E.me.NextAllowedInteractTime == 0 and E.logHas("pick%-up wait cleared"), "wait not cleared")
+E.me.NextAllowedInteractTime = 90; E.tick(1); check(E.me.NextAllowedInteractTime == 0, "second wait not cleared")
+T.S.holdTime, T.S.noWait = 1, false; E.tick(10); check(near(E.me.InteractHoldTime, 0.5) and near(E.me.AltInteractHoldTime, 0.8), "hold time not back")
 E.st.OxygenLevel = 10; E.tick(20)
 check(E.st.OxygenLevel == 10, "client refilled oxygen")
 E.AUTH = true; E.tick(10)

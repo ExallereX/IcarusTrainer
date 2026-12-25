@@ -16,6 +16,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` is used, behind "Client: ask the server instead" (off by default). Account currency and talents are not touched.
 - `SetIgnoreMoveInput` does not stop walking here: freecam uses `DisableInput` on the pawn (`FC.hold`).
 - Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
+- Hits: a client only reports what it hit (`Server_OwningClientActionableHit`), no damage number. Never set `InteractHoldTime` to 0, a 0 s timer does not fire.
 - Aim assist targets `IcarusNPCGOAPCharacter` only, never players.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

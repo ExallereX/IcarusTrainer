@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.3.1"
+local VERSION = "0.3.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -58,7 +58,7 @@ local S = {
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
-    speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, sortBy = 0,
+    speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     -- aim assist (creatures only)
     aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
     -- navigation
@@ -97,6 +97,7 @@ local BINDABLE = {
     { id = "aimOn",       name = "Aim assist on / off", kind = "bool" },
     { id = "aim",         name = "Aim at creature",     kind = "held" },
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
+    { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
 -- ores by the words in the game's own row names; anything else is "Other"
@@ -1610,6 +1611,16 @@ function PM.reach(pc, pawn, mult)
         if d and d > st.base * 1.1 then PM.reachSeen = true; log("reach works: usable object at %.0f, the game's own reach is %.0f", d, st.base) end
     end
 end
+-- The character may not interact again before NextAllowedInteractTime. Cleared on this side every
+-- frame; on somebody else's server the server keeps its own copy.
+function PM.interact(pawn)
+    if not S.noWait then return end
+    local t = pawn.NextAllowedInteractTime
+    if type(t) == "number" and t > 0 then
+        pawn.NextAllowedInteractTime = 0
+        logOnce("noWait", "pick-up wait cleared (the game had set it to %.2f)", t)
+    end
+end
 PM.STATS = {
     { k = "keepHealth",  cur = "Health",      max = "GetMaxHealth",  set = "SetHealth" },
     { k = "keepStamina", cur = "Stamina",     max = "GetMaxStamina", set = "SetStamina" },
@@ -1645,6 +1656,8 @@ function PM.tick(pawn, now, auth)
     end
     PM.mul("time", pawn, "CustomTimeDilation", auth and val("timeScale") or 1)
     PM.reach(getPC(), pawn, val("reach"))
+    PM.mul("hold", pawn, "InteractHoldTime", S.holdTime)         -- never 0: a timer of 0 s does not fire
+    PM.mul("holdAlt", pawn, "AltInteractHoldTime", S.holdTime)
     if auth then PM.refill(pawn) end
 end
 -- Whole game speed: the engine's world time dilation. Host / solo: the server sends it to everybody.
@@ -1703,6 +1716,8 @@ function PM.restore(pawn)
     end
     PM.mul("time", pawn, "CustomTimeDilation", 1)
     PM.reach(getPC(), pawn, 1)
+    PM.mul("hold", pawn, "InteractHoldTime", 1)
+    PM.mul("holdAlt", pawn, "AltInteractHoldTime", 1)
 end
 function PM.speedNow(pawn)
     local v
@@ -3064,9 +3079,15 @@ local function cardsFor(id)
                     S.speed, S.jump, S.gravity, S.timeScale, S.worldSpeed = 1, 1, 1, 1, 1; saveSoon(); toast("Movement back to normal") end },
                 { t = "text", text = function() return string.format("Speed now: %.1f m/s", PM.speedNow(getPawn())) end },
             } },
-            { title = "REACH", items = {
+            { title = "INTERACT", items = {
                 { t = "slider", k = "reach", label = "Interact reach", min = 1, max = 5, step = 0.25, fmt = "x%.2f" },
-                { t = "text", text = "As a client the host may refuse far actions." },
+                { t = "slider", k = "holdTime", label = "Hold time of the interact key", min = 0.1, max = 1, step = 0.05, fmt = "x%.2f" },
+                { t = "text", text = function()
+                    local st = PM.f.hold
+                    return st and string.format("Hold now: %.2f s. Too short = a tap counts as a hold.", st.wrote) or "x1.00 = the game's own hold time."
+                end },
+                { t = "toggle", k = "noWait", label = "No wait between pick-ups" },
+                { t = "text", text = "As a client the host may refuse far or fast actions." },
             } },
             { title = "BACKPACK", items = {
                 { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
@@ -4012,6 +4033,7 @@ local function gameTick()
     M.auth = hasAuth(pawn)
     UI.timed("holdKeys", pollHoldKeys, pc)
     UI.timed("player", PM.tick, pawn, now, M.auth)
+    UI.timed("interact", PM.interact, pawn)
     UI.timed("world", VIS.tick, pc, pawn, now, M.auth)
     UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)
     UI.timed("shot", SHOT.tick, pc, pawn, now)

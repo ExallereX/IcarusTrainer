@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.3.1)
+# IcarusTrainer - features (0.3.2)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -19,6 +19,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Info | Stats with time left, temperature, clock, biome, creature card | all | `info:` |
 | Player | Keep health / stamina / oxygen / food / water full | host, solo | `SetOxygen: ...` |
 | Player | Move speed, jump, gravity, time speed | host, solo | `walk: base ...` |
+| Player | Hold time of the interact key (`holdTime`), no wait between pick-ups (`noWait`) | all, server decides for clients | `hold: base`, `pick-up wait cleared` |
 | Player | Interact reach, backpack sort | all (host may refuse) | `reach: trace distance`, `reach works:`, `sort:` |
 | Navigation | Freecam, waypoints per prospect, death marker | all | `freecam look:`, `prospect:` |
 | Navigation | Freecam holds the character, YOU and START markers | all | `freecam:` |

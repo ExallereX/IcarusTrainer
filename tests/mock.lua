@@ -147,7 +147,7 @@ function E.setup()
     local mv = U({ MaxWalkSpeed = 400, MaxWalkSpeedCrouched = 200, MaxSwimSpeed = 300, JumpZVelocity = 420, GravityScale = 1.0 }, "IcarusPlayerMovementComponent")
     local function pp() return U({ bEnabled = true }, "PostProcessComponent") end
     local me = actor("BP_IcarusPlayerCharacterSurvival_C", 0, 0, 0, { CharacterMovement = mv, ActorState = st, CustomTimeDilation = 1.0,
-        InteractionTraceDistance = 300, bIsAiming = false, BackpackInventory = U({}, "Inventory"), PostProcess_Cold = pp(), PostProcess_Heat = pp(),
+        InteractionTraceDistance = 300, InteractHoldTime = 0.5, AltInteractHoldTime = 0.8, NextAllowedInteractTime = 0, bIsAiming = false, BackpackInventory = U({}, "Inventory"), PostProcess_Cold = pp(), PostProcess_Heat = pp(),
         PostProcess_DamageIndicator = pp(), PostProcess_Water = pp(), PostProcess_OutOfWater = pp(), PostProcess_Lensflare = pp() })
     me.HasAuthority = function() return E.AUTH end
     me.GetVelocity = function() return vec(300, 400, 0) end
