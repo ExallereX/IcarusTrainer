@@ -445,14 +445,33 @@ end
 -- overweight and server bonuses ------------------------------------------------
 do
     local S = T.S
-    S.speed = 1; S.worldSpeed = 1; E.mv.MaxWalkSpeed = 400; E.tick(10)
-    S.noOver = true; E.tick(10)
-    E.bar.OverEncumbered = true; E.mv.MaxWalkSpeed = 200; E.tick(10)
-    check(near(E.mv.MaxWalkSpeed, 400), "host overweight: " .. E.mv.MaxWalkSpeed); check(E.logHas("overweight: true, weight 40, walk speed 200, normal 400 %-> x2.00"), "overweight log")
-    E.bar.OverEncumbered = false; E.mv.MaxWalkSpeed = 400; E.tick(10); check(near(E.mv.MaxWalkSpeed, 400), "speed after overweight " .. E.mv.MaxWalkSpeed)
-    E.AUTH = false; E.world = 1; E.tick(10); E.bar.OverEncumbered = true; E.mv.MaxWalkSpeed = 250; E.tick(30)
-    check(E.world == 1.6 and E.mv.MaxWalkSpeed == 250, "client overweight: " .. E.world)
-    E.bar.OverEncumbered = false; E.mv.MaxWalkSpeed = 400; E.tick(30); check(E.world == 1, "client speed stays"); S.noOver = false
+    local gv = E.me.GetVelocity
+    local load, seeMax, going = 1, true, true
+    E.mv.GetMaxSpeed = function(self) return self.MaxWalkSpeed * (seeMax and load or 1) end
+    E.me.GetVelocity = function() return E.vec(going and E.mv.MaxWalkSpeed * load or 0, 0, 0) end
+    E.me.GetLastMovementInputVector = function() return E.vec(going and 1 or 0, 0, 0) end
+    S.speed = 1; S.worldSpeed = 1; E.mv.MaxWalkSpeed = 400; E.world = 1; S.nGWalk, S.nVWalk = 0, 0
+    for _, how in ipairs({ true, false }) do                      -- visible in GetMaxSpeed / only in the walked speed
+        seeMax = how
+        local tag = how and " (max speed)" or " (walked speed)"
+        E.AUTH = false; S.noOver = false; load = 1; E.bar.OverEncumbered = false; E.tick(80)
+        check(near(S.nVWalk, 400, 1), "normal speed not learned: " .. S.nVWalk)
+        load = 0.5; E.bar.OverEncumbered = true; E.tick(80); check(E.world == 1, "speeds up although it is off")
+        S.noOver = true; E.tick(60)
+        check(E.world == 2 and E.mv.MaxWalkSpeed == 400, "client overweight" .. tag .. ": " .. E.world)
+        going = false; E.tick(60); check(E.world == 2, "forgotten while standing"); going = true
+        load = 1; E.bar.OverEncumbered = false; E.tick(60); check(E.world == 1, "client speed stays" .. tag)
+        E.AUTH = true; S.speed = 1.5; E.tick(80); check(near(S.nVWalk, 400, 1), "own speed setting learned as normal: " .. S.nVWalk)
+        load = 0.5; E.bar.OverEncumbered = true; E.tick(120)
+        check(near(E.mv.MaxWalkSpeed, 1200, 1) and E.world == 1, "host overweight" .. tag .. ": " .. E.mv.MaxWalkSpeed)
+        load = 1; E.bar.OverEncumbered = false; E.tick(60); check(near(E.mv.MaxWalkSpeed, 600, 1), "host speed after overweight: " .. E.mv.MaxWalkSpeed); S.speed = 1; E.tick(10)
+    end
+    check(E.logHas("overweight: true, weight 40") and E.logHas("overweight measured %(Walk%): max speed 400, normal 400; walked 200, normal 400 %-> x2.00"), "overweight log")
+    -- nothing measurable: the slider still helps
+    E.AUTH = false; E.tick(5); E.bar.OverEncumbered = true; E.tick(60); check(E.world == 1, "speeds up without a slowdown")
+    S.overMin = 1.8; E.tick(60); check(E.world == 1.8, "minimum: " .. E.world); S.overMin = 1
+    E.bar.OverEncumbered = false; E.tick(60); check(E.world == 1, "minimum stays"); S.noOver = false
+    E.me.GetVelocity = gv; E.me.GetLastMovementInputVector = nil; E.mv.GetMaxSpeed = nil
 
     E.serverOk = true; S.bWeight, S.bMelee = 100, 50; S.boostHost = true; E.tick(400); check(not E.proxy.stat, "a client sent Cheat_AddStat (kicks)")
     menu("Bonuses"); check(E.shown():find("a server kicks clients"), "no note for clients"); close()

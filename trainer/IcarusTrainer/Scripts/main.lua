@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.4.1"
+local VERSION = "0.4.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -60,7 +60,7 @@ local S = {
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     -- server stat bonuses (test), overweight, bow draw
-    boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, drawSpeed = 1.0,
+    boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
     aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
     -- navigation
@@ -1624,34 +1624,66 @@ function PM.interact(pawn)
         logOnce("noWait", "pick-up wait cleared (the game had set it to %.2f)", t)
     end
 end
--- Overweight: the game lowers MaxWalkSpeed. PM.over = how much faster it takes to walk as before.
--- The normal speed is remembered while the weight bar says "not overloaded"; sprinting apart.
-PM.over, PM.normal = 1, {}
-function PM.overTick(pawn, mv)
-    local bar = S.noOver and UI.sub(UI.host, "UMG_EncumbranceBar")
+-- Overweight. The game does not touch MaxWalkSpeed for it (log 25 Dec: 420 before and after), so two
+-- other speeds are compared with the ones from before: GetMaxSpeed() and the speed really walked.
+-- Velocity counts in game time, so the own game speed does not change it; the host's multiplier on
+-- MaxWalkSpeed does and is divided out. PM.over = how much faster it takes to walk as before.
+-- Normal speeds are kept in the settings (nG* = GetMaxSpeed, nV* = walked), sprinting apart.
+PM.over, PM.H = 1, {}
+function PM.overSpeeds(pawn, mv)                                 -- max speed, walked speed (only while it is steady)
+    local f = PM.f.walk
+    local mul = f and f.obj == addr(mv) and f.base > 0 and f.wrote and f.wrote / f.base or 1
+    local mode = tonumber(mv.MovementMode)
+    if (mode and mode ~= 1) or UI.yes(pawn.bIsCrouched) or UI.yes(pawn.bIsAiming) then PM.lastV = nil; return nil, nil end
+    local g, v, inp
+    pcall(function() g = tonumber(mv:GetMaxSpeed()) end)
+    pcall(function() local a = pawn:GetVelocity(); v = vlen(a.X, a.Y, 0) end)
+    pcall(function() local a = pawn:GetLastMovementInputVector(); inp = vlen(a.X, a.Y, 0) end)
+    local steady = v and v > 40 and (inp or 0) > 0.9 and PM.lastV and math.abs(v - PM.lastV) < v * 0.03
+    PM.lastV = v
+    return g and g > 0 and g / mul or nil, steady and v / mul or nil
+end
+function PM.overTick(pawn, mv, now)
+    local bar = not ESP.mount and UI.sub(UI.host, "UMG_EncumbranceBar")
     if not bar then PM.over = 1; return end
-    local base = PM.f.walk and PM.f.walk.obj == addr(mv) and PM.f.walk.base or tonumber(mv.MaxWalkSpeed)
-    if PM.f.walk and tonumber(mv.MaxWalkSpeed) and math.abs(mv.MaxWalkSpeed - (PM.f.walk.wrote or 0)) > 0.5 then base = mv.MaxWalkSpeed end
-    if not base or base <= 0 then PM.over = 1; return end
-    local heavy, run = UI.yes(bar.OverEncumbered), UI.yes(mv.bWantsToSprint) and "run" or "walk"
-    if not heavy then
-        -- made up = exactly the normal speed, so the game writing the normal speed looks like no change
-        if PM.heavy and PM.over > 1 and PM.f.walk and PM.normal[run] and math.abs(mv.MaxWalkSpeed - PM.f.walk.wrote) < 0.5 then
-            base = PM.normal[run]
-            PM.f.walk.base = base
-        end
-        PM.normal[run] = base
-        PM.shared("n_" .. run, base)
-        PM.over = 1
-    else
-        local n = PM.normal[run] or PM.shared("n_" .. run)
-        PM.over = n and clamp(n / base, 1, 3) or 1
-        PM.overMiss = not n
-    end
+    local heavy, run = UI.yes(bar.OverEncumbered), UI.yes(mv.bWantsToSprint) and "Run" or "Walk"
     if heavy ~= PM.heavy then
-        PM.heavy = heavy
-        log("overweight: %s, weight %s, %s speed %.0f, normal %.0f -> x%.2f", tostring(heavy), tostring(tonumber(pawn.CurrentWeight)), run, base, PM.normal[run] or 0, PM.over)
+        PM.heavy, PM.H, PM.heavyAt, PM.lastV = heavy, {}, now, nil
+        if S.noOver or heavy then log("overweight: %s, weight %s, normal max %.0f / %.0f, walked %.0f / %.0f (walk / sprint)", tostring(heavy), tostring(tonumber(pawn.CurrentWeight)), S.nGWalk, S.nGRun, S.nVWalk, S.nVRun) end
     end
+    if now - PM.heavyAt < 1 then return end                      -- the speed needs a moment to settle
+    local g, v = PM.overSpeeds(pawn, mv)
+    if not heavy then
+        PM.over = 1
+        for k, x in pairs({ nG = g, nV = v }) do
+            local id, old = k .. run, S[k .. run]
+            -- up at once, down slowly: walking along a wall is steady and slow too
+            local n = (x >= old or old == 0) and x or old * 0.98 + x * 0.02
+            if math.abs(n - old) > 0.5 then S[id] = math.floor(n * 10 + 0.5) / 10; saveSoon() end
+        end
+        return
+    end
+    local H = PM.H
+    if g then H["g" .. run] = g end
+    if v then H["v" .. run] = math.max(v, (H["v" .. run] or 0) * 0.98) end
+    local rg = H["g" .. run] and S["nG" .. run] > 0 and S["nG" .. run] / H["g" .. run] or 1
+    local rv = H["v" .. run] and S["nV" .. run] > 0 and S["nV" .. run] / H["v" .. run] or 1
+    local r = math.max(rg, rv)
+    if r < 1.05 then r = 1 end
+    H.r = r
+    if v and not H["log" .. run] then
+        H["log" .. run] = true
+        log("overweight measured (%s): max speed %.0f, normal %.0f; walked %.0f, normal %.0f -> x%.2f", run, H["g" .. run] or 0, S["nG" .. run], v, S["nV" .. run], r)
+    end
+    if not S.noOver then PM.over = 1; return end
+    r = clamp(math.max(r, S.overMin), 1, 3)
+    if math.abs(r - PM.over) > 0.08 or (r == 1) then PM.over = r end      -- no small jumps
+end
+function PM.overText()
+    if not PM.heavy then return S.nVWalk > 0 and string.format("Normal: walk %.1f, sprint %.1f m/s.", S.nVWalk / 100, S.nVRun / 100) or "Walk and sprint a bit so it learns your speed." end
+    if S.noOver and PM.over > 1 then return string.format("Overweight, made up with x%.2f.", PM.over) end
+    if S.nVWalk == 0 and S.nGWalk == 0 then return "Normal speed unknown: walk once without overweight." end
+    return (PM.H.logWalk or PM.H.logRun) and "Overweight, no slowdown measured." or "Overweight: walk straight on to measure."
 end
 
 -- Stat bonuses through the game's own Cheat_AddStat on the network proxy. HOST / SOLO ONLY: sent by a
@@ -1793,7 +1825,7 @@ function PM.tick(pawn, now, auth, me)
     PM.nextTick = now + 0.2
     local mv = UI.sub(pawn, "CharacterMovement")
     if mv then
-        PM.overTick(pawn, mv)
+        PM.overTick(pawn, mv, now)
         local sp = auth and val("speed") or 1
         PM.mul("walk", mv, "MaxWalkSpeed", auth and sp * PM.over or 1)
         PM.mul("crouch", mv, "MaxWalkSpeedCrouched", sp)
@@ -1816,7 +1848,7 @@ end
 -- The game may use the value itself (slow motion), so it is only written again when it stands at 1.
 function PM.worldTick(pc, now, auth, off)
     local want = off and 1 or val("worldSpeed")
-    if not auth and not off and PM.over > 1 then want = math.floor(want * PM.over * 20 + 0.5) / 20 end      -- a client can't change the walking speed itself
+    if not auth and not off and PM.over > 1 then want = math.min(5, math.floor(want * PM.over * 20 + 0.5) / 20) end      -- a client can't change the walking speed itself
     if want == 1 and not PM.ws then PM.pull = nil; return end
     if not auth and not off then PM.pullCheck(now, want) end
     if PM.ws == want and now < (PM.wsAt or 0) then return end
@@ -3278,10 +3310,8 @@ local function cardsFor(id)
             } },
             { title = "WEIGHT", items = {
                 { t = "toggle", k = "noOver", label = "No slowdown when overweight" },
-                { t = "text", text = function()
-                    if PM.heavy and PM.overMiss then return "Normal speed unknown: walk once without overweight." end
-                    return PM.over > 1 and string.format("Overweight, made up with x%.2f.", PM.over) or "Client: speeds up your side while overweight."
-                end },
+                { t = "slider", k = "overMin", label = "At least, while overweight", min = 1, max = 3, step = 0.1, fmt = "x%.1f" },
+                { t = "text", text = PM.overText },
             } },
             { title = "BACKPACK", items = {
                 { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
@@ -4160,7 +4190,7 @@ function UI.onMapChange(why)
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
     PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
-    PM.bs, PM.over, PM.heavy = nil, 1, nil
+    PM.bs, PM.over, PM.heavy, PM.H = nil, 1, nil, {}
     UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
