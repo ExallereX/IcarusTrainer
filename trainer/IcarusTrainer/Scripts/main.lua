@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.4.2"
+local VERSION = "0.4.3"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -1634,21 +1634,23 @@ function PM.overSpeeds(pawn, mv)                                 -- max speed, w
     local f = PM.f.walk
     local mul = f and f.obj == addr(mv) and f.base > 0 and f.wrote and f.wrote / f.base or 1
     local mode = tonumber(mv.MovementMode)
+    PM.moving = false
     if (mode and mode ~= 1) or UI.yes(pawn.bIsCrouched) or UI.yes(pawn.bIsAiming) then PM.lastV = nil; return nil, nil end
     local g, v, inp
     pcall(function() g = tonumber(mv:GetMaxSpeed()) end)
     pcall(function() local a = pawn:GetVelocity(); v = vlen(a.X, a.Y, 0) end)
     pcall(function() local a = pawn:GetLastMovementInputVector(); inp = vlen(a.X, a.Y, 0) end)
+    PM.moving = v ~= nil and v > 40 and (inp or 0) > 0.5
     local steady = v and v > 40 and (inp or 0) > 0.9 and PM.lastV and math.abs(v - PM.lastV) < v * 0.03
     PM.lastV = v
     return g and g > 0 and g / mul or nil, steady and v / mul or nil
 end
 function PM.overTick(pawn, mv, now)
     local bar = not ESP.mount and UI.sub(UI.host, "UMG_EncumbranceBar")
-    if not bar then PM.over = 1; return end
+    if not bar then PM.over, PM.moving = 1, false; return end
     local heavy, run = UI.yes(bar.OverEncumbered), UI.yes(mv.bWantsToSprint) and "Run" or "Walk"
     if heavy ~= PM.heavy then
-        PM.heavy, PM.H, PM.heavyAt, PM.lastV = heavy, {}, now, nil
+        PM.heavy, PM.H, PM.heavyAt, PM.lastV, PM.over, PM.moving = heavy, {}, now, nil, 1, false
         if S.noOver or heavy then log("overweight: %s, weight %s, normal max %.0f / %.0f, walked %.0f / %.0f (walk / sprint)", tostring(heavy), tostring(tonumber(pawn.CurrentWeight)), S.nGWalk, S.nGRun, S.nVWalk, S.nVRun) end
     end
     if now - PM.heavyAt < 1 then return end                      -- the speed needs a moment to settle
@@ -1820,6 +1822,18 @@ function PM.refill(pawn)
         end
     end
 end
+-- Overweight as a client: only the own character runs faster (CustomTimeDilation), and only while it
+-- walks. The world's clock stays the server's: speeding that up put cooldowns and everything
+-- else of this side ahead of the server (user, 25 Dec: "desyncs player from server").
+function PM.ownTime(pawn, m)
+    if PM.ot == nil then PM.ot = PM.shared("ot") == 1 and addr(pawn) or false end      -- left over from a restart of the mod
+    if m == 1 and not PM.ot then return end
+    if m == 1 and PM.ot ~= addr(pawn) then PM.ot = false; PM.shared("ot", 0); return end      -- another character by now
+    pcall(function() if math.abs(pawn.CustomTimeDilation - m) > 0.01 then pawn.CustomTimeDilation = m end end)
+    if m ~= 1 then PM.otAt = os.clock() end
+    PM.ot = m ~= 1 and addr(pawn) or false
+    PM.shared("ot", m ~= 1 and 1 or 0)
+end
 function PM.tick(pawn, now, auth, me)
     if now < PM.nextTick then return end
     PM.nextTick = now + 0.2
@@ -1833,7 +1847,9 @@ function PM.tick(pawn, now, auth, me)
         PM.mul("jump", mv, "JumpZVelocity", auth and val("jump") or 1)
         PM.mul("gravity", mv, "GravityScale", auth and S.gravity or 1)
     end
+    if auth then PM.ownTime(pawn, 1) end
     PM.mul("time", pawn, "CustomTimeDilation", auth and val("timeScale") or 1)
+    if not auth then PM.ownTime(pawn, PM.moving and math.min(PM.over, 5 / math.max(1, val("worldSpeed"))) or 1) end
     PM.reach(getPC(), pawn, val("reach"))
     PM.mul("hold", pawn, "InteractHoldTime", S.holdTime)         -- never 0: a timer of 0 s does not fire
     PM.mul("holdAlt", pawn, "AltInteractHoldTime", S.holdTime)
@@ -1848,9 +1864,8 @@ end
 -- The game may use the value itself (slow motion), so it is only written again when it stands at 1.
 function PM.worldTick(pc, now, auth, off)
     local want = off and 1 or val("worldSpeed")
-    if not auth and not off and PM.over > 1 then want = math.min(5, math.floor(want * PM.over * 20 + 0.5) / 20) end      -- a client can't change the walking speed itself
     if want == 1 and not PM.ws then PM.pull = nil; return end
-    if not auth and not off then PM.pullCheck(now, want) end
+    if not auth and not off then PM.pullCheck(now, want, "pull", "whole game speed as client") end
     if PM.ws == want and now < (PM.wsAt or 0) then return end
     PM.wsAt = now + 1
     local g = lib("/Script/Engine.Default__GameplayStatics")
@@ -1869,14 +1884,16 @@ function PM.worldTick(pc, now, auth, off)
     end
     PM.ws = want ~= 1 and want or nil
 end
-function PM.pullCheck(now, want)
-    if PM.pull and PM.pull.done and PM.pull.want == want then return end
+function PM.pullCheck(now, want, key, label)
+    if PM[key] and PM[key].done and PM[key].want == want then return end
     local pawn = getPawn()
     local x, y, z
     if pawn and not S.freecam then x, y, z = actorLoc(pawn) end
-    if not x then PM.pull = nil; return end
-    local p = PM.pull
-    if not p or p.want ~= want then p = { want = want, at = now, n = 0 }; PM.pull = p end
+    if not x then PM[key] = nil; return end
+    local p = PM[key]
+    if not p or p.want ~= want then p = { want = want, t = 0, n = 0 }; PM[key] = p end
+    if p.last and now - p.last > 0.5 then p.x, p.dx = nil, nil elseif p.last then p.t = p.t + now - p.last end      -- a break does not count
+    p.last = now
     if p.x then
         local dx, dy = x - p.x, y - p.y
         local d = vlen(dx, dy, 0)
@@ -1884,10 +1901,10 @@ function PM.pullCheck(now, want)
         elseif d > 1 then p.dx, p.dy = dx, dy end
     end
     p.x, p.y = x, y
-    if not p.done and now - p.at > 15 then
+    if not p.done and p.t > 15 then
         p.done = true
-        log("whole game speed as client: x%.1f, set back by the server %d times in 15 s", want, p.n)
-        if p.n >= 4 then toast("The server pulls you back - try a lower game speed") end
+        log("%s: x%.1f, set back by the server %d times in 15 s", label, want, p.n)
+        if p.n >= 4 then toast("The server pulls you back - try a lower speed") end
     end
 end
 -- everything back to the game's values (reload, pawn swap)
@@ -1898,6 +1915,7 @@ function PM.restore(pawn)
         for id, f in pairs({ walk = "MaxWalkSpeed", crouch = "MaxWalkSpeedCrouched", swim = "MaxSwimSpeed", jump = "JumpZVelocity", gravity = "GravityScale" }) do PM.mul(id, mv, f, 1) end
     end
     PM.mul("time", pawn, "CustomTimeDilation", 1)
+    PM.ownTime(pawn, 1)
     PM.reach(getPC(), pawn, 1)
     PM.mul("hold", pawn, "InteractHoldTime", 1)
     PM.mul("holdAlt", pawn, "AltInteractHoldTime", 1)
@@ -1921,13 +1939,58 @@ end
 -- World: FOV, light, fog, screen effects, time of day
 ------------------------------------------------------------------------------
 local VIS = { fovAt = 0, at = 0, off_ = {} }
-function VIS.spawn(pc, path, loc)
+function VIS.spawn(pc, path, loc, before)
     local tf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = loc or { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
     local a = gs:BeginDeferredActorSpawnFromClass(pc, StaticFindObject(path), tf, 1, nil)      -- UE 4.27: 5 and 2 parameters
     if not valid(a) then error("could not spawn " .. path) end
+    if before then                                               -- an error in here must not leave the actor half spawned
+        local ok, err = pcall(before, a)
+        if not ok then logOnce("before" .. path, "%s: %s", path, tostring(err)) end
+    end
     gs:FinishSpawningActor(a, tf)
     return a
+end
+-- Fullbright = exposure bias + a little gamma. The engine sorts volumes by priority only at the
+-- moment they enter the world, so ours has to have its priority before FinishSpawningActor; set
+-- later, every volume of the game with a priority above 0 was still laid over it. The settings of
+-- the camera come after all volumes, so the character's camera (and the freecam) gets them as well.
+function VIS.bright(st)
+    st.bOverride_AutoExposureBias, st.AutoExposureBias = true, S.fbBias
+    local ok, err = pcall(function() st.ColorGamma = { X = 1, Y = 1, Z = 1, W = 1 + S.fbBias * 0.08 }; st.bOverride_ColorGamma = true end)
+    if not ok then logOnce("fbgamma", "fullbright: gamma not set: %s", tostring(err)) end
+end
+function VIS.camTick(pawn, now)
+    if now < (VIS.camAt or 0) and VIS.camBias == S.fbBias then return end
+    VIS.camAt, VIS.camBias = now + 1, S.fbBias
+    VIS.cams = VIS.cams or {}
+    local c = UI.sub(pawn, "FPCamera")
+    local ok, err = pcall(function()
+        if not c then return end
+        local st, k = c.PostProcessSettings, addr(c)
+        if not VIS.cams[k] then
+            local g = st.ColorGamma
+            VIS.cams[k] = { cam = c, eb = UI.yes(st.bOverride_AutoExposureBias), e = tonumber(st.AutoExposureBias) or 0,
+                            gb = UI.yes(st.bOverride_ColorGamma), g = { X = g.X, Y = g.Y, Z = g.Z, W = g.W } }
+            log("fullbright: camera had exposure %.2f (used: %s)", VIS.cams[k].e, tostring(VIS.cams[k].eb))
+        end
+        if not UI.yes(st.bOverride_AutoExposureBias) or math.abs((tonumber(st.AutoExposureBias) or 0) - S.fbBias) > 0.01 then VIS.bright(st) end
+    end)
+    if not ok then logOnce("fbcamerr", "fullbright: camera not changed: %s", tostring(err)) end
+    local f = VIS.fcam and UI.sub(VIS.fcam, "CameraComponent")           -- the freecam's camera is ours, nothing to remember
+    if f then pcall(function() VIS.bright(f.PostProcessSettings) end) end
+end
+function VIS.camOff()
+    for _, o in pairs(VIS.cams or {}) do
+        if valid(o.cam) then pcall(function()
+            local st = o.cam.PostProcessSettings
+            st.bOverride_AutoExposureBias, st.AutoExposureBias = o.eb, o.e
+            st.bOverride_ColorGamma, st.ColorGamma = o.gb, o.g
+        end) end
+    end
+    local f = VIS.fcam and UI.sub(VIS.fcam, "CameraComponent")
+    if f then pcall(function() local st = f.PostProcessSettings; st.bOverride_AutoExposureBias, st.bOverride_ColorGamma = false, false end) end
+    VIS.cams, VIS.camAt, VIS.camBias = nil, nil, nil
 end
 -- the lock is released while you aim, so scopes and aiming still zoom
 function VIS.fovTick(pc, pawn, now)
@@ -1939,25 +2002,27 @@ function VIS.fovTick(pc, pawn, now)
     if want > 0 or VIS.fovSet then pcall(function() pc:FOV(want) end) end
     VIS.fovSet = want > 0 and want or nil
 end
-function VIS.lightTick(pc)
+function VIS.lightTick(pc, pawn, now)
     if not S.fullbright then
-        if VIS.ppv or VIS.light then VIS.lightOff() end
+        if VIS.ppv or VIS.light or VIS.cams then VIS.lightOff() end
         return
     end
     if not valid(VIS.ppv) then
-        local ok, a = pcall(VIS.spawn, pc, "/Script/Engine.PostProcessVolume")
+        local ok, a = pcall(VIS.spawn, pc, "/Script/Engine.PostProcessVolume", nil, function(v)
+            v.Priority, v.bUnbound, v.BlendWeight, v.bEnabled = 100000, true, 1, true
+            VIS.bright(v.Settings)
+        end)
         if not ok then logErr("fullbright", a); S.fullbright = false; toast("Fullbright failed"); return end
         VIS.ppv, VIS.bias = a, nil
-        pcall(function() a.bUnbound = true; a.Priority = 10000; a.BlendWeight = 1 end)
-        log("fullbright: post process volume spawned")
+        local pr, un, bi
+        pcall(function() pr, un, bi = tonumber(a.Priority), UI.yes(a.bUnbound), tonumber(a.Settings.AutoExposureBias) end)
+        log("fullbright: volume spawned, priority %s, everywhere %s, exposure %s", tostring(pr), tostring(un), tostring(bi))
     end
     if VIS.bias ~= S.fbBias then
-        pcall(function()
-            local st = VIS.ppv.Settings
-            st.bOverride_AutoExposureBias, st.AutoExposureBias = true, S.fbBias
-        end)
+        pcall(function() VIS.bright(VIS.ppv.Settings) end)
         VIS.bias = S.fbBias
     end
+    VIS.camTick(pawn, now)
     if S.fbLight then
         if not valid(VIS.light) then
             local ok, a = pcall(VIS.spawn, pc, "/Script/Engine.PointLight")
@@ -1982,6 +2047,7 @@ function VIS.lightTick(pc)
     end
 end
 function VIS.lightOff()
+    VIS.camOff()
     pcall(function() if valid(VIS.ppv) then VIS.ppv:K2_DestroyActor() end end)
     pcall(function() if valid(VIS.light) then VIS.light:K2_DestroyActor() end end)
     VIS.ppv, VIS.light, VIS.bias, VIS.lightKey = nil, nil, nil, nil
@@ -2062,7 +2128,7 @@ function VIS.timeTick(pc, now, auth)
 end
 function VIS.tick(pc, pawn, now, auth)
     VIS.fovTick(pc, pawn, now)
-    VIS.lightTick(pc)
+    VIS.lightTick(pc, pawn, now)
     VIS.skyTick(pawn, now)
     VIS.timeTick(pc, now, auth)
 end
@@ -2074,7 +2140,7 @@ function VIS.restore(pc, pawn)
 end
 function VIS.forget()                    -- world change: no game calls
     VIS.ppv, VIS.light, VIS.bias, VIS.lightKey, VIS.sky, VIS.skyTry, VIS.ts, VIS.fovSet, VIS.todBase, VIS.todSet = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-    VIS.off_, UI.gs = {}, nil
+    VIS.off_, UI.gs, VIS.cams, VIS.camAt, VIS.camBias, VIS.fcam = {}, nil, nil, nil, nil, nil
 end
 
 ------------------------------------------------------------------------------
@@ -4071,6 +4137,7 @@ local function resetWorldState(oldPawn)
     if oldPawn then pcall(PM.restore, oldPawn) end
     PM.f = {}
     HUD.reset()
+    VIS.cams, VIS.camAt, VIS.fcam = nil, nil, nil                               -- the camera of the old character
     for _, f in ipairs(VIS.FX) do VIS.off_[f] = nil end          -- parts of the old pawn; fog and clouds stay remembered
     FC.cam, FC.loc, FC.body, FC.pend, FC.block = nil, nil, nil, nil, nil
     SHOT.forget()
@@ -4190,7 +4257,7 @@ function UI.onMapChange(why)
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
     PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
-    PM.bs, PM.over, PM.heavy, PM.H = nil, 1, nil, {}
+    PM.bs, PM.over, PM.heavy, PM.H, PM.moving, PM.ot, PM.otAt, PM.pullOwn = nil, 1, nil, {}, false, false, nil, nil
     UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
@@ -4331,7 +4398,9 @@ local function gameTick()
     UI.timed("holdKeys", pollHoldKeys, pc)
     UI.timed("player", PM.tick, pawn, now, M.auth, me)
     UI.timed("interact", PM.interact, me)
+    if PM.otAt and now - PM.otAt < 2 and not M.auth then PM.pullCheck(now, PM.over, "pullOwn", "overweight as client") end
     UI.timed("boost", PM.boostTick, pc, me, now)
+    VIS.fcam = FC.cam
     UI.timed("world", VIS.tick, pc, me, now, M.auth)
     UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)
     UI.timed("shot", SHOT.tick, pc, me, now)
@@ -4411,6 +4480,7 @@ reloadTrainer = function()
     if pawn then pcall(PM.restore, pawn) end
     local me = ESP.mount and session.charOk() and session.char or pawn
     if me and me ~= pawn then pcall(PM.restore, me) end
+    VIS.fcam = nil                                               -- destroyed with the freecam above
     if pc and me then pcall(VIS.restore, pc, me) end
     if pc and PM.ws then pcall(PM.worldTick, pc, os.clock() + 100, false, true) end
     pcall(UI.hideWorld)

@@ -158,6 +158,7 @@ function E.setup()
     E.stats = { ["BaseWeightCapacity_+%"] = 20, ["BaseMeleeDamage_+%"] = 0, ["BaseProjectileDamage_+%"] = 5, ["BaseBowChargeSpeed_+%"] = 0, ["BaseSwimSpeed_+%"] = 0 }
     me.StatContainer = U({ GetStat = function(_, en) return E.stats[en.Value:ToString()] end }, "IcarusStatContainer")
     me.CurrentWeight = 40
+    me.FPCamera = U({ PostProcessSettings = { bOverride_AutoExposureBias = true, AutoExposureBias = 0.3, bOverride_ColorGamma = false, ColorGamma = { X = 1, Y = 1, Z = 1, W = 1 } } }, "CameraComponent")
     E.mv = mv
     E.bar = U({ OverEncumbered = false }, "UMG_EncumbranceBar_C")
     E.hud.UMG_EncumbranceBar = E.bar
@@ -368,6 +369,8 @@ function E.setup()
         return a
     end
     gs.FinishSpawningActor = function(self, ...)                     -- UE 4.27: 2 parameters
+        local act = ...
+        act.prioAtSpawn = act.Priority or 0                          -- volumes are sorted here and never again
         local n = select("#", ...)
         if n ~= 2 then error("UFunction expected 2 parameters, received " .. n) end
     end

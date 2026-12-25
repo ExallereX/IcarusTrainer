@@ -20,6 +20,8 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - A bow reports a small `GetLaunchForce` while it is drawn or reloaded: aim with `SHOT.aimForce` (full draw), never with `SHOT.force`.
 - Getting on / off a mount changes the pawn (`session.ride`). `pawn` = what the controller moves, `me` = the character (stats, weapon, bonuses, screen effects).
 - Overweight does not change `MaxWalkSpeed` (log 25 Dec). Compare `GetMaxSpeed()` and the walked speed.
+- Volumes are sorted by priority when they enter the world: set `Priority` before `FinishSpawningActor`. Camera post process settings come after all volumes.
+- As a client never speed up the world clock for something that runs for long (desync). Own character: `PM.ownTime`, only while it moves.
 - Aim assist targets `IcarusNPCGOAPCharacter` only, never players.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

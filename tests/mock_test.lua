@@ -168,7 +168,13 @@ E.me.bIsAiming = false; E.tick(3); check(E.pc.fov == 110, "fov after aiming")
 T.S.fov = 0; E.tick(15); check(E.pc.fov == 0, "fov released")
 toggle("Fullbright")
 check(E.spawns[1].__class == "PostProcessVolume" and E.spawns[1].bUnbound and E.spawns[1].Settings.AutoExposureBias == 2.5 and E.spawns[2].__class == "PointLight", "fullbright")
-toggle("Fullbright"); check(E.spawns[1].destroyed and E.spawns[2].destroyed, "fullbright off")
+check(E.spawns[1].prioAtSpawn >= 10000 and E.spawns[1].Settings.bOverride_AutoExposureBias, "volume enters the world without its priority")
+do local st = E.me.FPCamera.PostProcessSettings
+    check(st.AutoExposureBias == 2.5 and st.ColorGamma.W > 1.1, "camera not brightened: " .. st.AutoExposureBias)
+    st.AutoExposureBias = 0.3; E.tick(30); check(st.AutoExposureBias == 2.5, "the game's own exposure wins")
+    toggle("Fullbright"); check(st.AutoExposureBias == 0.3 and st.bOverride_AutoExposureBias and not st.bOverride_ColorGamma and st.ColorGamma.W == 1, "camera not back")
+end
+check(E.spawns[1].destroyed and E.spawns[2].destroyed, "fullbright off")
 E.sky.VolumetricCloud.bVisible = false                      -- the game's own setting: must stay off
 toggle("No fog / sandstorm haze"); toggle("No clouds"); toggle("No cold, heat, damage and water effects"); E.tick(30)
 check(not E.sky.ExponentialHeightFog.bVisible and not E.sky.PostProcess_SandStorm.bEnabled and not E.me.PostProcess_Cold.bEnabled, "view effects")
@@ -456,11 +462,13 @@ do
         local tag = how and " (max speed)" or " (walked speed)"
         E.AUTH = false; S.noOver = false; load = 1; E.bar.OverEncumbered = false; E.tick(80)
         check(near(S.nVWalk, 400, 1), "normal speed not learned: " .. S.nVWalk)
-        load = 0.5; E.bar.OverEncumbered = true; E.tick(80); check(E.world == 1, "speeds up although it is off")
+        load = 0.5; E.bar.OverEncumbered = true; E.tick(80); check(E.world == 1 and E.me.CustomTimeDilation == 1, "speeds up although it is off")
         S.noOver = true; E.tick(60)
-        check(E.world == 2 and E.mv.MaxWalkSpeed == 400, "client overweight" .. tag .. ": " .. E.world)
-        going = false; E.tick(60); check(E.world == 2, "forgotten while standing"); going = true
-        load = 1; E.bar.OverEncumbered = false; E.tick(60); check(E.world == 1, "client speed stays" .. tag)
+        check(E.world == 1 and E.me.CustomTimeDilation == 2 and E.mv.MaxWalkSpeed == 400, "client overweight" .. tag .. ": " .. E.world .. " " .. E.me.CustomTimeDilation)
+        going = false; E.tick(5); check(E.me.CustomTimeDilation == 1, "runs ahead of the server while standing"); E.tick(60)
+        going = true; E.tick(10); check(E.me.CustomTimeDilation == 2, "forgotten while standing")
+        E.me.bIsAiming = true; E.tick(5); check(E.me.CustomTimeDilation == 1, "faster while aiming"); E.me.bIsAiming = false; E.tick(10)
+        load = 1; E.bar.OverEncumbered = false; E.tick(5); check(E.me.CustomTimeDilation == 1, "client speed stays" .. tag); E.tick(60)
         E.AUTH = true; S.speed = 1.5; E.tick(80); check(near(S.nVWalk, 400, 1), "own speed setting learned as normal: " .. S.nVWalk)
         load = 0.5; E.bar.OverEncumbered = true; E.tick(120)
         check(near(E.mv.MaxWalkSpeed, 1200, 1) and E.world == 1, "host overweight" .. tag .. ": " .. E.mv.MaxWalkSpeed)
@@ -468,9 +476,10 @@ do
     end
     check(E.logHas("overweight: true, weight 40") and E.logHas("overweight measured %(Walk%): max speed 400, normal 400; walked 200, normal 400 %-> x2.00"), "overweight log")
     -- nothing measurable: the slider still helps
-    E.AUTH = false; E.tick(5); E.bar.OverEncumbered = true; E.tick(60); check(E.world == 1, "speeds up without a slowdown")
-    S.overMin = 1.8; E.tick(60); check(E.world == 1.8, "minimum: " .. E.world); S.overMin = 1
-    E.bar.OverEncumbered = false; E.tick(60); check(E.world == 1, "minimum stays"); S.noOver = false
+    E.AUTH = false; E.tick(5); E.bar.OverEncumbered = true; E.tick(60); check(E.me.CustomTimeDilation == 1, "speeds up without a slowdown")
+    S.overMin = 1.8; E.tick(400); check(E.world == 1 and E.me.CustomTimeDilation == 1.8, "minimum: " .. E.me.CustomTimeDilation)
+    check(E.logHas("overweight as client: x1.8, set back by the server %d+ times"), "no check against the server"); S.overMin = 1
+    E.bar.OverEncumbered = false; E.tick(60); check(E.me.CustomTimeDilation == 1, "minimum stays"); S.noOver = false
     E.me.GetVelocity = gv; E.me.GetLastMovementInputVector = nil; E.mv.GetMaxSpeed = nil
 
     E.serverOk = true; S.bWeight, S.bMelee = 100, 50; S.boostHost = true; E.tick(400); check(not E.proxy.stat, "a client sent Cheat_AddStat (kicks)")

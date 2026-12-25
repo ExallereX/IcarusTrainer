@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.4.2)
+# IcarusTrainer - features (0.4.3)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -11,7 +11,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | ESP Style | Health bar (top / side) and number, bones | all | `bones:` |
 | Combat | Circle on the head (`CriticalArea_Head`), the only weak spot shown | all | `head area:` |
 | Combat | Draw the bow faster (`drawSpeed`), own side | all; accepted by the server in the log of 25 Dec | `bow draw:` |
-| Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client game speed on the own side | all | `overweight:`, `overweight measured` |
+| Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Combat | Attack timer | all | `attack: montage` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
