@@ -13,5 +13,6 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **unreleased** teleport request: second value (ProjectToNav) is true, as in the pak menu that is reported to work on servers.
 - **0.2.0** health bars, bones, weak spots, attack timer, shot path, creature movement line, teleport to crosshair, teleport as a client, whole game speed. Freecam: the character no longer walks, YOU marker and start point. Not run in the game yet.
 - **0.1.0** first version. Framework from AstroTrainer 0.7.0. Not run in the game yet.

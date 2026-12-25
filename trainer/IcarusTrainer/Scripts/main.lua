@@ -2001,7 +2001,7 @@ function FC.teleportTo(pawn, dest, label)
     local done = false
     if from and not auth and S.tpAsk then                        -- the game's own request; the server moves you, or refuses
         local px = UI.sub(getPC(), "BP_NetworkProxyComponent")
-        local ok, err = pcall(function() px:Cheat_SetPlayerLocation(dest, false) end)
+        local ok, err = pcall(function() px:Cheat_SetPlayerLocation(dest, true) end)
         log("teleport as client: request %s", ok and "sent" or tostring(err))
         done = ok
     end
