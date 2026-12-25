@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.4.3"
+local VERSION = "0.5.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -66,7 +66,7 @@ local S = {
     -- navigation
     freecam = false, fcSpeed = 10, fcLook = 1.0, tpClient = true, tpAsk = false, tpRange = 500, marksOn = true, markRange = 5000, deathMark = true,
     -- world
-    fov = 0, fullbright = false, fbBias = 2.5, fbLight = true, fbRadius = 25, fbPower = 50,
+    hideInMenu = true, fov = 0, fullbright = false, fbBias = 2.5, fbLight = true, fbRadius = 25, fbPower = 50,
     noFog = false, noClouds = false, noScreenFx = false, todScale = 1.0,
     -- interface
     menuSize = 13, menuAnim = true, mouseMenu = true, profiles = "", profile = "", cfgRev = 0,
@@ -535,7 +535,55 @@ local function setFontStyle(tb, size, bold)
     end)
 end
 
-local function gText(txt, x, y, col, size, ax, ay, bold)
+-- Text widths. The game draws the menu in Roboto and a font size is in points (x 4/3 = pixels at
+-- scale 1): checked against photos of the menu, 25 Dec. Widths of the characters 32 - 126 in 1/1000 em.
+UI.TW = { r = "248,257,320,616,562,732,622,174,342,348,431,567,196,276,263,412,562,562,562,562,562,562,562,562,562,562,242,211,508,549,522,472,898,652,623,651,656,568,553,681,713,272,552,627,538,873,713,688,631,688,616,593,597,648,636,887,627,601,599,265,410,265,418,451,309,544,561,523,564,530,347,561,551,243,239,507,243,876,552,570,561,568,338,516,327,551,484,751,496,473,496,338,244,338,680",
+          b = "249,272,321,596,574,738,656,162,351,353,453,546,244,388,291,374,574,574,574,574,574,574,574,574,574,574,282,262,509,572,517,498,895,673,638,654,650,562,548,681,707,292,559,635,542,876,706,690,645,690,638,615,619,658,654,875,635,618,606,278,422,278,437,446,331,536,563,521,563,541,358,571,560,265,260,534,265,866,560,565,563,565,365,514,338,560,505,735,509,502,509,330,253,330,648" }
+for _, id in ipairs({ "r", "b" }) do
+    local t = {}
+    for n in UI.TW[id]:gmatch("%d+") do t[#t + 1] = tonumber(n) end
+    UI.TW[id] = t
+end
+function UI.textW(txt, size, bold)
+    local t, w = bold and UI.TW.b or UI.TW.r, 0
+    for i = 1, #txt do w = w + (t[txt:byte(i) - 31] or 600) end
+    return w / 1000 * size * 1.34
+end
+UI.fits, UI.fitN = {}, 0
+function UI.fitMemo(key, make)
+    local v = UI.fits[key]
+    if not v then
+        if UI.fitN > 600 then UI.fits, UI.fitN = {}, 0 end
+        v = make()
+        UI.fits[key], UI.fitN = v, UI.fitN + 1
+    end
+    return v
+end
+-- smaller letters until the text fits, at the end cut it off with dots; returns text, size
+function UI.fit(txt, size, bold, maxW)
+    if UI.textW(txt, size, bold) <= maxW then return txt, size end
+    local v = UI.fitMemo("f" .. size .. (bold and "b" or "r") .. math.floor(maxW) .. "|" .. txt, function()
+        local least = math.max(7, math.floor(size * 0.75))
+        for s = size - 1, least, -1 do if UI.textW(txt, s, bold) <= maxW then return { txt, s } end end
+        local t = txt
+        while #t > 1 and UI.textW(t .. "...", least, bold) > maxW do t = t:sub(1, -2) end
+        return { t .. "...", least }
+    end)
+    return v[1], v[2]
+end
+function UI.wrap(txt, size, maxW)
+    return UI.fitMemo("w" .. size .. "|" .. math.floor(maxW) .. "|" .. txt, function()
+        local out, line = {}, nil
+        for word in txt:gmatch("%S+") do
+            local n = line and (line .. " " .. word) or word
+            if line and UI.textW(n, size) > maxW then out[#out + 1] = line; line = word else line = n end
+        end
+        out[#out + 1] = line or ""
+        return out
+    end)
+end
+local function gText(txt, x, y, col, size, ax, ay, bold, maxW)
+    if maxW then txt, size = UI.fit(txt, size, bold, maxW) end
     GP.ti = GP.ti + 1
     local e = GP.texts[GP.ti]
     if not e then
@@ -2368,6 +2416,8 @@ function FC.start(pc, pawn)
     FC.old = a
     FC.cam, FC.loc = a, { X = l.X, Y = l.Y, Z = l.Z }
     FC.f, FC.r, FC.u = f, r, u
+    FC.gameFov, FC.fovSet, FC.fovLog = S.fov > 0 and tonumber(cm.DefaultFOV) or tonumber(cm:GetFOVAngle()) or 90, nil, nil
+    pcall(function() UI.sub(a, "CameraComponent"):SetConstraintAspectRatio(false) end)
     toast("Freecam ON  (mouse / arrows look, WASD, Space up, Ctrl down, Shift fast)")
 end
 
@@ -2431,6 +2481,24 @@ function FC.tick(pc, pawn, now)
         FC.loc.X, FC.loc.Y, FC.loc.Z = FC.loc.X + mx * m, FC.loc.Y + my * m, FC.loc.Z + mz * m
     end
     FC.cam:K2_SetActorLocationAndRotation(FC.loc, FC.rotOf(f, u), false, {}, true)
+    FC.fovTick(pc, now)
+end
+-- The freecam is a camera of its own with its own field of view (90 by default): the slider goes
+-- to it directly, 0 = the one the game had when the freecam started.
+function FC.fovTick(pc, now)
+    local want = S.fov > 0 and S.fov or FC.gameFov or 90
+    if want ~= FC.fovSet then
+        local c = UI.sub(FC.cam, "CameraComponent")
+        if not c then return end
+        local ok, err = pcall(function() c:SetFieldOfView(want) end)
+        if not ok then logOnce("fcfov", "freecam: field of view not set: %s", tostring(err)) end
+        FC.fovSet, FC.fovLog = want, now + 1
+    elseif FC.fovLog and now >= FC.fovLog then
+        FC.fovLog = nil
+        local cm = UI.sub(pc, "PlayerCameraManager")
+        local ok, v = pcall(function() return cm:GetFOVAngle() end)
+        log("freecam: field of view set %.0f, seen %s", want, ok and string.format("%.0f", tonumber(v) or 0) or "?")
+    end
 end
 
 ------------------------------------------------------------------------------
@@ -2832,7 +2900,7 @@ local TABS = {
 }
 local M = { open = false, tab = 1, focus = 0, auth = false, keyQ = {}, anim = {}, dt = 0, openT = 0, closeT = nil,
             tabT = 0, profName = "", markName = "", confirm = nil, confirmT = 0 }
-local LH = { TOGGLE = 31, SLIDER = 48, SEGLABEL = 24, SEGROW = 32, BUTTON = 38, TEXT = 22, LEGEND = 22, CARD_HEAD = 42, CARD_PAD = 14 }
+local LH = { LINE = 17, TOGGLE = 31, SLIDER = 48, SEGLABEL = 24, SEGROW = 32, BUTTON = 38, TEXT = 22, LEGEND = 22, CARD_HEAD = 42, CARD_PAD = 14 }
 M.LH = LH
 
 -- Theme: sRGB hex converted to linear (UMG colours are linear). Accent: cyan.
@@ -3025,7 +3093,8 @@ function HUD.rect(x, y, w, h, col, a)
     moveSlot(e, x, y, w, h)
     showEl(e)
 end
-function HUD.text(txt, x, y, col, size, ax, bold)
+function HUD.text(txt, x, y, col, size, ax, bold, maxW)
+    if maxW then txt, size = UI.fit(txt, size, bold, maxW) end
     local p = HUD.p
     p.ti = p.ti + 1
     local e = p.t[p.ti]
@@ -3098,7 +3167,7 @@ function HUD.panel()
         cy = cy + 2 * k
         for _, e in ipairs(extra) do
             HUD.text(e[1], x + 12 * k, cy + 9 * k, T.dim, fs, 0)
-            HUD.text(e[2], x + w - 12 * k, cy + 9 * k, T.text, fs, 1)
+            HUD.text(e[2], x + w - 12 * k, cy + 9 * k, T.text, fs, 1, false, w - 32 * k - UI.textW(e[1], fs))
             cy = cy + eh
         end
     elseif HUD.box then HUD.box.info = nil end
@@ -3147,7 +3216,7 @@ function HUD.creature()
         local w, h = 250 * k, 58 * k + #lines * 20 * k
         local x, y = HUD.place("card", w, h)
         HUD.frame("card", x, y, w, h, k)
-        HUD.text(C.name, x + 12 * k, y + 18 * k, C.me and T.red or (C.tame and { 0.3, 1, 0.42 } or T.text), fs + 2, 0, true)
+        HUD.text(C.name, x + 12 * k, y + 18 * k, C.me and T.red or (C.tame and { 0.3, 1, 0.42 } or T.text), fs + 2, 0, true, w - 24 * k - (C.lvl and C.lvl > 0 and UI.textW("Lv " .. C.lvl, fs) + 8 * k or 0))
         if C.lvl and C.lvl > 0 then HUD.text("Lv " .. C.lvl, x + w - 12 * k, y + 18 * k, T.dim, fs, 1) end
         if C.hp and C.max and C.max > 0 then
             local p = clamp(C.hp / C.max, 0, 1)
@@ -3158,7 +3227,7 @@ function HUD.creature()
         for i, l in ipairs(lines) do
             local ly = y + 50 * k + (i - 0.5) * 20 * k
             HUD.text(l[1], x + 12 * k, ly, T.dim, fs, 0)
-            HUD.text(l[2], x + w - 12 * k, ly, l[3] or T.text, fs, 1)
+            HUD.text(l[2], x + w - 12 * k, ly, l[3] or T.text, fs, 1, false, w - 32 * k - UI.textW(l[1], fs))
         end
     elseif HUD.box then HUD.box.card = nil end
     HUD.finish()
@@ -3169,6 +3238,7 @@ function HUD.tick(pc, pawn, now)
         if M.open then S[d.id .. "X"], S[d.id .. "Y"] = math.max(0, Mouse.x - d.dx), math.max(0, Mouse.y - d.dy) else HUD.drag = nil; saveSoon() end
     end
     if S.infoOn or S.deathMark then HUD.read(pc, pawn, now) end
+    if UI.hidden then return end                                 -- a menu of the game is open
     HUD.aim(now)
     if now >= (HUD.drawAt or 0) or HUD.drag or M.open then
         HUD.drawAt = now + 0.1
@@ -3203,7 +3273,7 @@ function M.fieldRow(value, placeholder, btn, fn, style)
         gRect(x, y, fw, fh, typing and T.green or T.cardEdge, 1, 2 * k)
         gRect(x + 1, y + 1, fw - 2, fh - 2, T.field, 1, 2 * k)
         local caret = (math.floor(os.clock() * 2) % 2 == 0) and "_" or " "
-        gText(typing and (v .. caret) or placeholder, x + 10 * k, y + fh * 0.5, typing and T.text or T.off, fs)
+        gText(typing and (v .. caret) or placeholder, x + 10 * k, y + fh * 0.5, typing and T.text or T.off, fs, nil, nil, nil, fw - 20 * k)
         if btn then M.drawButton({ id = "fr" .. btn, label = btn, style = style or "solid", fn = fn }, x + fw + 8 * k, y, bw, k, fs) end
     end }
 end
@@ -3212,14 +3282,13 @@ function M.listRows(getRows, maxRows, empty)
     return { t = "draw", h = function() return math.max(1, math.min(maxRows, #getRows())) * 38 + 4 end,
              fn = function(x, y, w, k, fs)
         local rows = getRows()
-        if #rows == 0 then gText(empty or "Nothing here", x, y + 16 * k, T.off, math.max(8, fs - 1)); return end
+        if #rows == 0 then gText(empty or "Nothing here", x, y + 16 * k, T.off, math.max(8, fs - 1), nil, nil, nil, w); return end
         local sfs = math.max(8, fs - 1)
         for i = 1, math.min(maxRows, #rows) do
             local r = rows[i]
             local ry, rh = y + (i - 1) * 38 * k, 32 * k
             gRect(x, ry, w, rh, r.active and T.greenBg or (hov(x, ry, w, rh) and T.ctrl or T.field), 1, 2 * k)
             if r.dot then gRect(x + 10 * k, ry + rh * 0.5 - 4 * k, 8 * k, 8 * k, r.dot, 1, 1 * k) end
-            gText(r.label, x + (r.dot and 26 or 12) * k, ry + rh * 0.5, r.col or T.text, sfs, 0, 0.5, r.active)
             local bx = x + w - 6 * k
             for j = #(r.buttons or {}), 1, -1 do
                 local b = r.buttons[j]
@@ -3230,6 +3299,8 @@ function M.listRows(getRows, maxRows, empty)
                 bx = bx - 6 * k
             end
             if r.right then gText(r.right, bx - 4 * k, ry + rh * 0.5, r.rcol or T.dim, sfs, 1, 0.5) end
+            local lx = x + (r.dot and 26 or 12) * k
+            gText(r.label, lx, ry + rh * 0.5, r.col or T.text, sfs, 0, 0.5, r.active, bx - lx - 6 * k - (r.right and UI.textW(r.right, sfs) + 8 * k or 0))
         end
     end }
 end
@@ -3257,6 +3328,7 @@ local function cardsFor(id)
     elseif id == "style" then
         return {
             { title = "LABELS", items = {
+                { t = "toggle", k = "hideInMenu", label = "Hide while a game menu is open" },
                 { t = "toggle", k = "espDist", label = "Distance" },
                 { t = "toggle", k = "espLevel", label = "Creature level" },
                 { t = "seg", k = "espHealth", label = "Health number", cols = 3, opts = { { 0, "Off" }, { 1, "Percent" }, { 2, "Points" } } },
@@ -3440,7 +3512,7 @@ local function cardsFor(id)
     elseif id == "world" then
         return {
             { title = "CAMERA", items = {
-                { t = "slider", k = "fov", label = "FOV (0 = game)", min = 0, max = 150, step = 5, fmt = "%d" },
+                { t = "slider", k = "fov", label = "FOV, freecam too (0 = game)", min = 0, max = 150, step = 5, fmt = "%d" },
                 { t = "text", text = "Aiming still zooms." },
             } },
             { title = "LIGHT", items = {
@@ -3504,6 +3576,11 @@ local function cardsFor(id)
 end
 
 
+-- lines of a text row: 323 = inner width of a card (see renderMenu: two columns, 18 on each side)
+function M.textLines(it)
+    local txt = type(it.text) == "function" and it.text() or it.text
+    return UI.wrap(txt, math.max(8, S.menuSize - 1), 323 * S.menuSize / 13)
+end
 local function itemHeight(it)
     if it.t == "toggle" then return LH.TOGGLE
     elseif it.t == "slider" then return LH.SLIDER
@@ -3513,7 +3590,7 @@ local function itemHeight(it)
     elseif it.t == "chips" then return (it.label and LH.SEGLABEL or 0) + math.ceil(#it.items / it.cols) * LH.SEGROW + 4
     elseif it.t == "button" then return LH.BUTTON
     elseif it.t == "draw" then return it.h()
-    else return LH.TEXT end
+    else return LH.TEXT + (#M.textLines(it) - 1) * LH.LINE end
 end
 
 local function cardHeight(c)
@@ -3554,7 +3631,7 @@ local function drawToggle(it, x, y, w, k, fs)
     local adjust = function() if not hostBlocked(it) then setValue(it.k, not S[it.k]) end end
     if focusable(x, y, w, h, adjust) then drawFocus(x, y, w, h, k) end
     local hv = hov(x, y, w, h)
-    gText(it.label, x, y + h * 0.5, dis and T.off or (hv and T.white or T.text), fs)
+    gText(it.label, x, y + h * 0.5, dis and T.off or (hv and T.white or T.text), fs, nil, nil, nil, w - (dis and 96 or 46) * k)
     if dis then gText("HOST", x + w - 50 * k, y + h * 0.5, T.off, math.max(8, fs - 3), 1, 0.5, true) end
     local tw, th = 36 * k, 18 * k
     local tx, ty = x + w - tw, y + (h - th) * 0.5
@@ -3575,8 +3652,9 @@ local function drawSlider(it, x, y, w, k, fs)
     end
     if focusable(x, y, w, h, adjust) then drawFocus(x, y, w, h, k) end
     local hv = hov(x, y, w, h)
-    gText(it.label, x, y + 12 * k, dis and T.off or (hv and T.white or T.text), fs)
-    gText(string.format(it.fmt, it.scale100 and v * 100 or v), x + w, y + 12 * k, dis and T.off or T.green, fs, 1, 0.5, true)
+    local vt = string.format(it.fmt, it.scale100 and v * 100 or v)
+    gText(it.label, x, y + 12 * k, dis and T.off or (hv and T.white or T.text), fs, nil, nil, nil, w - UI.textW(vt, fs, true) - 10 * k)
+    gText(vt, x + w, y + 12 * k, dis and T.off or T.green, fs, 1, 0.5, true)
     local ty, th = y + 32 * k, (hv and 5 or 4) * k
     local frac = M.tween("sl" .. it.k, clamp((v - it.min) / (it.max - it.min), 0, 1), 20)
     gRect(x, ty, w, th, T.ctrl, 1)
@@ -3616,7 +3694,7 @@ local function drawSeg(it, x, y, w, k, fs)
         local bx, by = x + ((i - 1) % cols) * (bw + gap), yy + math.floor((i - 1) / cols) * LH.SEGROW * k
         local sel, hv = (i == cur), hov(bx, by, bw, bh)
         gCell(bx, by, bw, bh, sel, hv, k)
-        gText(o[2], bx + bw * 0.5, by + bh * 0.5, o[3] or sel and T.green or (hv and T.text or T.dim), math.max(8, fs - 2), 0.5, 0.5, sel)
+        gText(o[2], bx + bw * 0.5, by + bh * 0.5, o[3] or sel and T.green or (hv and T.text or T.dim), math.max(8, fs - 2), 0.5, 0.5, sel, bw - 8 * k)
         hit(bx, by, bw, bh, function() if not hostBlocked(it) then setValue(it.k, o[1]) end end)
     end
 end
@@ -3634,7 +3712,7 @@ local function drawChips(it, x, y, w, k, fs)
         local hv = hov(cx, cy, bw, bh)
         gRect(cx, cy, bw, bh, on and (c.col or T.green) or (hv and T.ctrlHov or T.cardEdge), 1, 2 * k)
         gRect(cx + 1, cy + 1, bw - 2, bh - 2, hv and T.ctrl or T.field, 1, 2 * k)
-        gText(c.label, cx + bw * 0.5, cy + bh * 0.5, on and (c.col or T.green) or T.dim, math.max(8, fs - 2), 0.5, 0.5)
+        gText(c.label, cx + bw * 0.5, cy + bh * 0.5, on and (c.col or T.green) or T.dim, math.max(8, fs - 2), 0.5, 0.5, nil, bw - 8 * k)
         local flip = function() setValue(c.k, not S[c.k]) end
         if focusable(cx, cy, bw, bh, flip) then drawFocus(cx, cy, bw, bh, k) end
         hit(cx, cy, bw, bh, flip)
@@ -3652,12 +3730,12 @@ local function drawButton(it, x, y, w, k, fs)
     if it.style == "solid" and not dis then
         gRect(x, y, w, h, acc, 1, 2 * k)
         gRect(x, y, w, h, T.white, 0.18 * p, 2 * k)
-        gText(it.label, x + w * 0.5, y + h * 0.5, T.field, fs, 0.5, 0.5, true)
+        gText(it.label, x + w * 0.5, y + h * 0.5, T.field, fs, 0.5, 0.5, true, w - 10 * k)
     else
         gRect(x, y, w, h, acc, 1, 2 * k)
         gRect(x + 1, y + 1, w - 2, h - 2, T.field, 1, 2 * k)
         if p > 0.01 then gRect(x + 1, y + 1, w - 2, h - 2, acc, 0.16 * p, 2 * k) end
-        gText(it.label, x + w * 0.5, y + h * 0.5, acc, fs, 0.5, 0.5, true)
+        gText(it.label, x + w * 0.5, y + h * 0.5, acc, fs, 0.5, 0.5, true, w - 10 * k)
     end
     hit(x, y, w, h, function() adjust(0) end)
 end
@@ -3671,8 +3749,7 @@ local function drawItem(it, x, y, w, k, fs)
     elseif it.t == "button" then drawButton(it, x, y, w, k, fs)
     elseif it.t == "draw" then it.fn(x, y, w, k, fs)
     else
-        local txt = type(it.text) == "function" and it.text() or it.text
-        gText(txt, x, y + LH.TEXT * k * 0.5, T.dim, math.max(8, fs - 1))
+        for i, l in ipairs(M.textLines(it)) do gText(l, x, y + (LH.TEXT * 0.5 + (i - 1) * LH.LINE) * k, T.dim, math.max(8, fs - 1)) end
     end
 end
 
@@ -3720,11 +3797,12 @@ local function drawKeysTab(cx, cy, cw, ch, k, fs)
     gText("MODE", colMode, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
     gText("STATE", colState, cy + 21 * k, T.dim, sfs, 1, 0.5, true)
     local rh = math.min(28 * k, (ch - 40 * k - 76 * k) / #BINDABLE)
+    sfs = math.max(7, math.min(sfs, math.floor((rh - 7 * k) / 1.45)))          -- letters no higher than the boxes
     local y = cy + 40 * k
     for _, f in ipairs(BINDABLE) do
         local cyy = y + rh * 0.5
         local dis = f.host and not M.auth
-        gText(f.name .. (dis and "  (host)" or ""), x, cyy, dis and T.off or T.text, fs)
+        gText(f.name .. (dis and "  (host)" or ""), x, cyy, dis and T.off or T.text, fs, nil, nil, nil, colKey - x - 10 * k)
         local kw, kh = 130 * k, rh - 7 * k
         local ky = y + 3.5 * k
         local capturing = (M.capture == f.id)
@@ -3733,20 +3811,20 @@ local function drawKeysTab(cx, cy, cw, ch, k, fs)
         gCell(colKey, ky, kw, kh, capturing or foc, hov(colKey, ky, kw, kh), k)
         local blink = (math.floor(os.clock() * 2) % 2 == 0)
         local klbl = capturing and (blink and "Press a key..." or "") or keyLabel(S["key_" .. f.id])
-        gText(klbl, colKey + kw * 0.5, ky + kh * 0.5, capturing and T.green or (isBound(f.id) and T.text or T.off), sfs, 0.5, 0.5, isBound(f.id))
+        gText(klbl, colKey + kw * 0.5, ky + kh * 0.5, capturing and T.green or (isBound(f.id) and T.text or T.off), sfs, 0.5, 0.5, isBound(f.id), kw - 8 * k)
         hit(colKey, ky, kw, kh, startCapture)
         local mw = 70 * k
         for i, lbl in ipairs({ "Toggle", "Hold" }) do
             local bx = colMode + (i - 1) * (mw + 6 * k)
             local sel = (S["kmode_" .. f.id] == i)
             gCell(bx, ky, mw, kh, sel, hov(bx, ky, mw, kh), k)
-            gText(lbl, bx + mw * 0.5, ky + kh * 0.5, sel and T.green or T.dim, sfs, 0.5, 0.5)
+            gText(lbl, bx + mw * 0.5, ky + kh * 0.5, sel and T.green or T.dim, sfs, 0.5, 0.5, nil, mw - 6 * k)
             hit(bx, ky, mw, kh, function() S["kmode_" .. f.id] = i; saveSoon() end)
         end
         focusable(colMode, ky, mw * 2 + 6 * k, kh, function() S["kmode_" .. f.id] = (S["kmode_" .. f.id] == 1) and 2 or 1; saveSoon() end)
         local st, on = bindStateText(f)
         gRect(colMode + mw * 2 + 22 * k, cyy - 3 * k, 6 * k, 6 * k, on and T.green or T.off, 1, 1 * k)
-        gText(st, colState, cyy, on and T.green or T.dim, sfs, 1, 0.5, true)
+        gText(st, colState, cyy, on and T.green or T.dim, sfs, 1, 0.5, true, colState - colMode - mw * 2 - 36 * k)
         y = y + rh
     end
     if M.capture then                                            -- keys that can't be pressed here: click them
@@ -3757,15 +3835,16 @@ local function drawKeysTab(cx, cy, cw, ch, k, fs)
             local by = y + 4 * k + math.floor((i - 1) / cols) * (bh + gap)
             local fn = function() M.captureKey(name, true) end
             gCell(bx, by, bw, bh, false, hov(bx, by, bw, bh), k)
-            gText(keyLabel(name), bx + bw * 0.5, by + bh * 0.5, T.text, math.max(8, fs - 3), 0.5, 0.5)
+            gText(keyLabel(name), bx + bw * 0.5, by + bh * 0.5, T.text, math.max(8, fs - 3), 0.5, 0.5, nil, bw - 6 * k)
             hit(bx, by, bw, bh, fn)
         end
         return
     end
-    gText("Click a KEY box, then press any key or click one of the list below.  Backspace = clear,  Esc = cancel.  Keys work while the menu is closed.",
-          x, y + 12 * k, T.dim, math.max(8, fs - 3))
+    gText("Click a KEY box, then press any key or click one of the list.  Backspace = clear,  Esc = cancel.",
+          x, y + 12 * k, T.dim, math.max(8, fs - 2), nil, nil, nil, cw - 36 * k)
+    gText("Keys work while the menu is closed.", x, y + 48 * k, T.dim, math.max(8, fs - 2), nil, nil, nil, cw - 36 * k)
     gText("Sliders with a key are only active while their key is ON; the slider sets the strength.",
-          x, y + 30 * k, T.dim, math.max(8, fs - 3))
+          x, y + 30 * k, T.dim, math.max(8, fs - 2), nil, nil, nil, cw - 36 * k)
 end
 
 
@@ -3844,7 +3923,7 @@ local function renderMenu(now)
     gRect(x0 + 12 * k, my, side - 24 * k, 40 * k, T.card, 1, 2 * k)
     gRect(x0 + 24 * k, my + 17 * k, 6 * k, 6 * k, M.auth and T.green or T.warn, 1, 1 * k)
     gText(M.auth and "Host / Solo" or "Client", x0 + 38 * k, my + 13 * k, M.auth and T.green or T.warn, sfs + 1, 0, 0.5, true)
-    gText(M.auth and "all features" or "host-only features off", x0 + 38 * k, my + 28 * k, T.dim, math.max(7, sfs - 1))
+    gText(M.auth and "all features" or "host-only features off", x0 + 38 * k, my + 28 * k, T.dim, math.max(7, sfs - 1), nil, nil, nil, side - 54 * k)
 
     local hx0 = x0 + side + 26 * k
     gText(TABS[M.tab].name, hx0, y0 + 32 * k, T.text, fs + 8, 0, 0.5, true)
@@ -3854,7 +3933,7 @@ local function renderMenu(now)
         local px, py = x0 + W - pw - 24 * k, y0 + 24 * k
         local phv = hov(px, py, pw, ph)
         gCell(px, py, pw, ph, false, phv, k)
-        gText("Profile: " .. S.profile, px + pw * 0.5, py + ph * 0.5, phv and T.text or T.dim, sfs + 1, 0.5, 0.5)
+        gText("Profile: " .. S.profile, px + pw * 0.5, py + ph * 0.5, phv and T.text or T.dim, sfs + 1, 0.5, 0.5, nil, pw - 12 * k)
         hit(px, py, pw, ph, function() switchTab(#TABS - M.tab) end)
     end
     gRect(x0 + side + 1, y0 + head, W - side - 2, 1, T.cardEdge, 1)
@@ -3888,7 +3967,7 @@ local function renderMenu(now)
     hit(rx, fy + 4 * k, rw, foot - 8 * k, function() reloadTrainer() end)
     local right = G.drag and "Click to place the window" or
         string.format("FPS %d   |   trainer %.1f ms   |   INSERT to hide   |   drag the header to move", math.floor(G.fps + 0.5), UI.profMs or 0)
-    gText(right, x0 + W - 22 * k, fmid, T.dim, sfs, 1, 0.5)
+    gText(right, x0 + W - 22 * k, fmid, T.dim, sfs, 1, 0.5, nil, W - side - 190 * k)
 
     gEnd()
     G.alpha = 1
@@ -4183,6 +4262,24 @@ function session.rideSwap(old, pawn, on)
     log("mount: %s (%s), ESP stays on", on and "riding" or "got off", className(on and pawn or old))
 end
 
+-- A menu of the game (inventory, map, talents, Esc) is open: the game shows the mouse cursor. The
+-- trainer's own menu shows it too and does not count, so the ESP stays visible while you set it up.
+function session.gameMenu(pc, now)
+    if M.open then session.cursor = nil; return false end
+    local cur = UI.yes(pc.bShowMouseCursor)
+    if cur ~= session.cursor then
+        local first = session.cursor == nil and not cur          -- the trainer's own menu was just closed
+        session.cursor = cur
+        if not first then session.menuLogs = (session.menuLogs or 0) + 1 end
+        if not first and session.menuLogs <= 12 then
+            local w = UI.sub(UI.host, "UMG_MainMenu")
+            local ok, vis = pcall(function() return w and w:IsVisible() end)
+            log("game menu: cursor %s, main menu widget visible %s", tostring(cur), ok and tostring(vis) or "?")
+        end
+    end
+    return S.hideInMenu and cur
+end
+
 local function menuFrame(pc, now)
     if M.open and pc then
         local ok, p = pcall(function() return wll():GetMousePositionOnViewport(pc) end)
@@ -4251,7 +4348,7 @@ function UI.onMapChange(why)
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
     session.char, session.charAddr, session.ready, session.oldMount, session.gapAt = nil, nil, false, false, nil
-    ESP.mount, ESP.me2 = nil, nil
+    ESP.mount, ESP.me2, UI.hidden, session.cursor = nil, nil, nil, nil
     ESP.forget()
     ESP.pnames, ESP.mem = {}, {}
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
@@ -4416,9 +4513,16 @@ local function gameTick()
         session.lastEsp = now
         Cam.ok = false
         pcall(Cam.update, pc)
-        UI.timed("esp.draw", ESP.draw, now)
-        UI.timed("marks", WP.draw)
-        UI.timed("coords", UI.coordDraw)
+        local hidden = session.gameMenu(pc, now)
+        if hidden ~= UI.hidden then
+            UI.hidden = hidden
+            if hidden then UI.hideWorld(); ESP.nextBox, HUD.box = 0, nil end
+        end
+        if not hidden then
+            UI.timed("esp.draw", ESP.draw, now)
+            UI.timed("marks", WP.draw)
+            UI.timed("coords", UI.coordDraw)
+        end
     end
     UI.timed("info", HUD.tick, pc, me, now)
 
@@ -4494,5 +4598,5 @@ reloadTrainer = function()
     else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
 end
 
-if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT, ICT_TEST.M, ICT_TEST.BIND = ESP, S, HUD, FC, SHOT, M, BIND end   -- mock tests only
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT, ICT_TEST.M, ICT_TEST.BIND, ICT_TEST.UI = ESP, S, HUD, FC, SHOT, M, BIND, UI end   -- mock tests only
 log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

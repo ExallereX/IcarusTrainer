@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.5.0** ESP, waypoints and panels are hidden while a menu of the game is open (switch in ESP Style). The FOV slider works in the freecam. Menu texts no longer run out of their boxes: long lines wrap, long labels get smaller (measured with the game's font). Not run in the game yet.
 - **0.4.3** overweight as a client: only your own character runs faster, and only while it walks (before: the whole game, which put your side ahead of the server). Fullbright: its volume now enters the world with its priority (before, the game's own volumes were laid over it) and the camera is brightened too. Not run in the game yet.
 - **0.4.2** "No slowdown when overweight" did nothing: it looked at MaxWalkSpeed, which the game leaves alone (log: 420 before and after). It now measures the speed you really walk and the game's current max speed, remembers the normal ones in the settings, and has a slider for a fixed minimum. Not run in the game yet.
 - **0.4.1** ESP and panels stay on when you get on or off a mount (before: 5 s wait and all lists read again, each time). While riding, stats, bow and bonuses are those of your character. Fix: the bonuses of 0.4.0 got clients kicked from the server and were sent again after rejoining; they are host / solo only now and off again. In-game log 25 Dec (client): the server takes the fast bow draw at full power.

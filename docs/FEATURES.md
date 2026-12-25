@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.4.3)
+# IcarusTrainer - features (0.5.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -41,5 +41,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 - **Interact reach:** `RegisterForViewTraces(character, distance)` on the controller plus `InteractionTraceDistance`.
 - **Keys:** keys UE4SS knows are pressed to bind them; Shift / Ctrl / Alt, wheel and gamepad are clicked in the list. Symbol keys are named after a US keyboard. Esc, Insert and F8 can't be bound.
 - **Whole game speed as a client:** local world time dilation. Creatures, crafting and the clock belong to the server and keep their speed. After 15 s the log says how often the server set the character back.
+- **Hide in game menus (`hideInMenu`, on):** a game menu = the game shows the mouse cursor. Log `game menu: cursor`.
+- **Freecam FOV:** the World slider also sets the freecam camera. Log `freecam: field of view set`.
 - **Mounts:** the controller takes over the animal, so the pawn changes. No wait and no new scan for that; log `mount: riding` / `mount: got off`. A new character (respawn, loading) still waits 5 s.
 - **Attack timer:** damage notifies of the running animation. "ATTACK" without a time = no such notify found.

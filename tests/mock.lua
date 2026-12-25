@@ -160,6 +160,8 @@ function E.setup()
     me.CurrentWeight = 40
     me.FPCamera = U({ PostProcessSettings = { bOverride_AutoExposureBias = true, AutoExposureBias = 0.3, bOverride_ColorGamma = false, ColorGamma = { X = 1, Y = 1, Z = 1, W = 1 } } }, "CameraComponent")
     E.mv = mv
+    E.fcCam = nil
+    E.hud.UMG_MainMenu = U({ IsVisible = function() return E.pc.bShowMouseCursor end }, "UMG_MainMenu_C")
     E.bar = U({ OverEncumbered = false }, "UMG_EncumbranceBar_C")
     E.hud.UMG_EncumbranceBar = E.bar
     -- bow in the hand
@@ -363,6 +365,8 @@ function E.setup()
         local wc, cls, tf = ...
         local a = U({ loc = tf.Translation, Settings = {} }, cls.__name or "CameraActor")
         a.PointLightComponent = U({}, "PointLightComponent")
+        a.CameraComponent = U({ FieldOfView = 90, PostProcessSettings = {}, SetFieldOfView = function(self, v) self.FieldOfView = v end,
+            SetConstraintAspectRatio = function(self, v) self.bConstrainAspectRatio = v end }, "CameraComponent")
         a.K2_SetActorLocationAndRotation = function(self, l, r) self.loc = vec(l.X, l.Y, l.Z); self.rot = r end
         a.K2_DestroyActor = function(self) self.destroyed = true; self.__dead = true end
         E.spawned = a; E.spawns[#E.spawns + 1] = a

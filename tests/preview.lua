@@ -6,6 +6,7 @@ E.src = HERE .. "/../trainer/IcarusTrainer/"
 local OUT = (arg and arg[1]) or (HERE .. "/out/")
 os.execute('mkdir -p "' .. OUT .. '"')
 E.setup()
+ICT_TEST = {}
 E.inHand, E.ground = E.bow, -160
 E.bear.K2_GetActorLocation = function() return { X = 2500, Y = 1500, Z = 0 } end
 E.load(HERE .. "/out/preview/IcarusTrainer/", "menuAnim = false\n")
@@ -44,8 +45,8 @@ local function render(name)
             local size = w.fontSize or 13
             local ax, ay = 0.5, 1.0
             if s.align then ax, ay = s.align.X or 0, s.align.Y or 0 end
-            local tw = #w.text * size * 0.55
-            local x, y = s.pos.X - tw * ax, s.pos.Y - size * 1.3 * ay + size
+            local tw = ICT_TEST.UI.textW(w.text, size, w.bold)
+            local x, y = s.pos.X - tw * ax, s.pos.Y - size * 1.56 * ay + size * 1.24
             local bg = w.frame and w.frame.col
             if bg and bg[4] > 0 then
                 local p = w.frame.pad
@@ -53,8 +54,8 @@ local function render(name)
                     x - p[1], y - size - p[2], tw + p[1] + p[3], size * 1.3 + p[2] + p[4], srgb(bg), bg[4])
             end
             if x + tw > 1910 then overflow = overflow + 1 end
-            parts[#parts + 1] = string.format('<text x="%.1f" y="%.1f" font-family="DejaVu Sans" font-size="%d" font-weight="%s" paint-order="stroke" stroke="#000" stroke-width="%d" fill="%s" fill-opacity="%.3f">%s</text>',
-                x, y, size, w.bold and "bold" or "normal", (w.outline or 0) * 2, srgb(col), col[4] or 1, esc(w.text))
+            parts[#parts + 1] = string.format('<text x="%.1f" y="%.1f" font-family="Roboto" font-size="%.2f" font-weight="%s" paint-order="stroke" stroke="#000" stroke-width="%d" fill="%s" fill-opacity="%.3f">%s</text>',
+                x, y, size * 4 / 3, w.bold and "bold" or "normal", (w.outline or 0) * 2, srgb(col), col[4] or 1, esc(w.text))
         end
     end
     parts[#parts + 1] = "</svg>"
@@ -62,6 +63,7 @@ local function render(name)
     return overflow
 end
 
+E.AUTH = os.getenv("CLIENT") ~= "1"; E.tick(5)
 render("esp-view")
 E.press("INS"); E.tick(3)
 for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do

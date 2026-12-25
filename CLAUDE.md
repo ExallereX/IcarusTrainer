@@ -22,6 +22,8 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Overweight does not change `MaxWalkSpeed` (log 25 Dec). Compare `GetMaxSpeed()` and the walked speed.
 - Volumes are sorted by priority when they enter the world: set `Priority` before `FinishSpawningActor`. Camera post process settings come after all volumes.
 - As a client never speed up the world clock for something that runs for long (desync). Own character: `PM.ownTime`, only while it moves.
+- Menu text: give `gText` a `maxW` or use `M.textLines`; widths come from `UI.textW` (Roboto, points x 4/3). `tests/mock_test.lua` fails when texts overlap or leave the window. `tests/preview.lua` needs the Roboto font installed for true pictures.
+- The freecam is its own camera: `pc:FOV` alone is not enough, set its `CameraComponent`.
 - Aim assist targets `IcarusNPCGOAPCharacter` only, never players.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

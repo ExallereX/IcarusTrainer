@@ -524,6 +524,73 @@ do
     E.st.CurrentAliveState = 0; E.pc.Pawn = E.me; E.tick(300); S.speed = 1; S.keepOxygen = false; E.tick(10)
 end
 
+-- the overlay goes away while a menu of the game is open ------------------------
+do
+    local S = T.S
+    S.esp, S.espCreature, S.infoOn = true, true, true; E.tick(200)
+    check(E.shown():find("Conifer Wolf  Lv") and E.shown():find("Oxygen"), "ESP before the menu")
+    E.pc.bShowMouseCursor = true; E.tick(3)
+    check(not E.shown():find("Conifer Wolf") and not E.shown():find("Oxygen") and lines() == 0, "overlay over the game's menu: " .. E.shown():sub(1, 200))
+    E.tick(60); check(not E.shown():find("Conifer Wolf"), "comes back while the menu is open")
+    check(E.logHas("game menu: cursor true, main menu widget visible true"), "menu log")
+    E.pc.bShowMouseCursor = false; E.tick(5); check(E.shown():find("Conifer Wolf  Lv") and E.shown():find("Oxygen"), "ESP not back after the menu")
+    S.hideInMenu = false; E.pc.bShowMouseCursor = true; E.tick(5); check(E.shown():find("Conifer Wolf  Lv"), "hidden although it is off")
+    E.pc.bShowMouseCursor = false; S.hideInMenu = true; E.tick(5)
+    menu("Visuals"); E.tick(5); check(E.shown():find("Conifer Wolf  Lv"), "ESP hidden in the trainer's own menu"); close(); E.tick(5)
+end
+
+-- the freecam has its own field of view --------------------------------------------
+do
+    local S = T.S
+    S.fov = 0; S.freecam = true; E.tick(5)
+    local c = E.spawned.CameraComponent
+    check(c.FieldOfView == 90 and c.bConstrainAspectRatio == false, "freecam starts with the game's view")
+    S.fov = 120; E.tick(3); check(c.FieldOfView == 120, "FOV slider in freecam: " .. c.FieldOfView)
+    S.fov = 60; E.tick(30); check(c.FieldOfView == 60 and E.logHas("freecam: field of view set 60"), "second FOV")
+    S.fov = 0; E.tick(3); check(c.FieldOfView == 90, "FOV back to the game's"); S.freecam = false; E.tick(5)
+end
+
+-- no text of the menu over another one, over a switch or outside the window ------------
+do
+    local S = T.S
+    local function boxes()
+        local t = {}
+        for _, w in ipairs(E.widgets) do
+            local s = w.slotRef
+            if w.vis == 3 and w.text and w.text ~= "" and s and s.z and s.pos and w.fontSize and s.align and s.align.Y == 0.5 and not w.frame then
+                local tw = T.UI.textW(w.text, w.fontSize, w.bold)
+                t[#t + 1] = { x = s.pos.X - tw * s.align.X, y = s.pos.Y, w = tw, h = w.fontSize * 0.8, z = s.z, text = w.text }
+            end
+        end
+        return t
+    end
+    local seen = 0
+    for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
+        E.AUTH = auth; S.menuSize = size; S.profile = "Default"; S.holdTime = 0.8; E.tick(5)
+        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
+            menu(tab); E.tick(5)
+            local b, win, z = boxes(), T.M.win, nil
+            for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end
+            local m = {}
+            for _, a in ipairs(b) do if a.z == z and a.x >= win[1] - 5 then m[#m + 1] = a end end
+            check(#m > 15, "menu texts not found on " .. tab)
+            for i, a in ipairs(m) do
+                seen = seen + 1
+                check(a.x + a.w <= win[1] + win[3] - 8, string.format("%s (size %d, host %s): '%s' leaves the window", tab, size, tostring(auth), a.text))
+                for j = i + 1, #m do
+                    local c = m[j]
+                    if math.abs(a.y - c.y) < (a.h + c.h) * 0.5 and a.x < c.x + c.w and c.x < a.x + a.w then
+                        check(false, string.format("%s (size %d, host %s): '%s' over '%s'", tab, size, tostring(auth), a.text, c.text))
+                    end
+                end
+            end
+            close(); E.tick(3)
+        end
+    end end
+    check(seen > 1000, "too few texts checked: " .. seen)
+    E.AUTH = true; S.menuSize = 13; S.holdTime = 1; S.profile = ""; E.tick(10)
+end
+
 -- any key -------------------------------------------------------------------
 do
     local S = T.S
