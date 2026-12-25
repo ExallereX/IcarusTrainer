@@ -60,7 +60,7 @@ local S = {
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     -- server stat bonuses (test), overweight, bow draw
-    boostOn = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, drawSpeed = 1.0,
+    boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, drawSpeed = 1.0,
     -- aim assist (creatures only)
     aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
     -- navigation
@@ -1654,8 +1654,8 @@ function PM.overTick(pawn, mv)
     end
 end
 
--- Stat bonuses through the game's own request Cheat_AddStat on the network proxy (the same way as
--- the teleport request the server accepted). Own character only. The stat is read before and after,
+-- Stat bonuses through the game's own Cheat_AddStat on the network proxy. HOST / SOLO ONLY: sent by a
+-- client the server closes the connection 1-3 s later (log 25 Dec, twice). Own character only. The stat is read before and after,
 -- so the log says whether it arrived. sent = what the server already got; kept over a mod restart.
 PM.BOOST = {
     { k = "bWeight", name = "BaseWeightCapacity_+%", label = "Carry weight" },
@@ -1696,9 +1696,11 @@ function PM.boostNames()                                         -- all stat nam
     return true
 end
 function PM.boostTick(pc, pawn, now)
+    PM.bsAuth = hasAuth(pawn)
+    if not PM.bsAuth then return end                             -- never as a client: it kicks you
     local B = PM.bs
     if now < (PM.bsAt or 0) then return end
-    if not S.boostOn and not (B and B.any) and (PM.shared("bs_any") or 0) == 0 then PM.bsAt = now + 1; return end
+    if not S.boostHost and not (B and B.any) and (PM.shared("bs_any") or 0) == 0 then PM.bsAt = now + 1; return end
     if not PM.boostNames() then return end
     PM.bsAt = now + 0.2
     local box, px = UI.sub(pawn, "StatContainer"), UI.sub(pc, "BP_NetworkProxyComponent")
@@ -1727,7 +1729,7 @@ function PM.boostTick(pc, pawn, now)
     local any = false
     for _, b in ipairs(PM.BOOST) do
         if b.stat then
-            local want = S.boostOn and math.floor(S[b.k]) or 0
+            local want = S.boostHost and math.floor(S[b.k]) or 0
             if want ~= b.want then b.want, b.at = want, now + 1 end      -- the slider has to rest for a second
             if b.wait then
                 if now >= b.wait then
@@ -1755,7 +1757,8 @@ function PM.boostTick(pc, pawn, now)
     PM.shared("bs_any", any and 1 or 0)
 end
 function PM.boostText()
-    if not S.boostOn then return "Off. Test: asks the server for a bonus on you." end
+    if not PM.bsAuth then return "Host / solo only: a server kicks clients for this." end
+    if not S.boostHost then return "Off. Test: gives your character a bonus." end
     if not (PM.names and PM.names.done) then return "Reading the stat names..." end
     local t = {}
     for _, b in ipairs(PM.BOOST) do
@@ -2723,7 +2726,7 @@ local TABS = {
     { id = "combat",   name = "Combat",     title = "Head, aim, bow, attack timer and prediction" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
-    { id = "boost",    name = "Bonuses",    title = "Stat bonuses from the server (test)" },
+    { id = "boost",    name = "Bonuses",    title = "Stat bonuses for your character (host / solo, test)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
     { id = "keys",     name = "Keybinds",   title = "Keys for features" },
@@ -3287,16 +3290,16 @@ local function cardsFor(id)
         }
     elseif id == "boost" then
         return {
-            { title = "SERVER BONUSES (TEST)", items = {
-                { t = "toggle", k = "boostOn", label = "Ask the server for bonuses" },
-                { t = "slider", k = "bWeight", label = "Carry weight", min = 0, max = 500, step = 25, fmt = "+%d%%" },
-                { t = "slider", k = "bMelee", label = "Melee damage", min = 0, max = 500, step = 25, fmt = "+%d%%" },
-                { t = "slider", k = "bShot", label = "Arrow / bullet damage", min = 0, max = 500, step = 25, fmt = "+%d%%" },
-                { t = "slider", k = "bDraw", label = "Bow draw speed", min = 0, max = 300, step = 25, fmt = "+%d%%" },
+            { title = "BONUSES (HOST / SOLO, TEST)", items = {
+                { t = "toggle", k = "boostHost", label = "Bonuses on", host = true },
+                { t = "slider", k = "bWeight", label = "Carry weight", min = 0, max = 500, step = 25, fmt = "+%d%%", host = true },
+                { t = "slider", k = "bMelee", label = "Melee damage", min = 0, max = 500, step = 25, fmt = "+%d%%", host = true },
+                { t = "slider", k = "bShot", label = "Arrow / bullet damage", min = 0, max = 500, step = 25, fmt = "+%d%%", host = true },
+                { t = "slider", k = "bDraw", label = "Bow draw speed", min = 0, max = 300, step = 25, fmt = "+%d%%", host = true },
                 { t = "text", text = PM.boostText },
             } },
             { title = "HOW IT WORKS", items = {
-                { t = "text", text = "Sends the game's own cheat request, like the teleport." },
+                { t = "text", text = "Uses the game's own cheat function." },
                 { t = "text", text = "Only your character. Switch off = bonus taken back." },
                 { t = "text", text = "UE4SS.log says 'arrived' or 'NOT seen' per bonus." },
             } },

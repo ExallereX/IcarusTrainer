@@ -454,14 +454,18 @@ do
     check(E.world == 1.6 and E.mv.MaxWalkSpeed == 250, "client overweight: " .. E.world)
     E.bar.OverEncumbered = false; E.mv.MaxWalkSpeed = 400; E.tick(30); check(E.world == 1, "client speed stays"); S.noOver = false
 
-    E.serverOk = true; S.bWeight, S.bMelee = 100, 50; E.tick(100); check(not E.proxy.stat, "asked although it is off")
-    S.boostOn = true; E.tick(120)
+    E.serverOk = true; S.bWeight, S.bMelee = 100, 50; S.boostHost = true; E.tick(400); check(not E.proxy.stat, "a client sent Cheat_AddStat (kicks)")
+    menu("Bonuses"); check(E.shown():find("a server kicks clients"), "no note for clients"); close()
+    S.boostHost = false; E.AUTH = true; E.tick(100); check(not E.proxy.stat, "asked although it is off")
+    S.boostHost = true; E.tick(120)
     check(E.stats["BaseWeightCapacity_+%"] == 120 and E.stats["BaseMeleeDamage_+%"] == 50 and E.proxy.stat == 2, "bonuses: " .. tostring(E.proxy.stat))
     check(E.logHas("stat bonus: BaseWeightCapacity_%+%% %+100 sent, 20 %-> 120: arrived"), "bonus log"); check(E.logHas("stat bonus: Bow draw speed %-> BaseBowChargeSpeed"), "draw stat")
     for v = 125, 200, 25 do S.bWeight = v; E.tick(5) end; E.tick(100); check(E.stats["BaseWeightCapacity_+%"] == 220 and E.proxy.stat == 3, "slider sent every step")
-    S.boostOn = false; E.tick(120); check(E.stats["BaseWeightCapacity_+%"] == 20 and E.stats["BaseMeleeDamage_+%"] == 0, "bonuses not taken back")
-    E.serverOk = false; S.boostOn = true; E.tick(200); check(E.logHas("20 %-> 20: NOT seen") and E.proxy.stat == 7, "refusal not reported / repeated: " .. E.proxy.stat)
-    S.boostOn = false; E.tick(120); S.bWeight, S.bMelee = 0, 0; E.AUTH = true; E.mv.MaxWalkSpeed = 300; E.tick(5)
+    S.boostHost = false; E.tick(120); check(E.stats["BaseWeightCapacity_+%"] == 20 and E.stats["BaseMeleeDamage_+%"] == 0, "bonuses not taken back")
+    E.serverOk = false; S.boostHost = true; E.tick(200); check(E.logHas("20 %-> 20: NOT seen") and E.proxy.stat == 7, "refusal not reported / repeated: " .. E.proxy.stat)
+    -- became a client with bonuses still on: nothing is sent any more, not even to take them back
+    do local n = E.proxy.stat; E.AUTH = false; S.boostHost = false; E.tick(200); check(E.proxy.stat == n, "client sent the bonus back"); E.AUTH = true end
+    E.tick(120); S.bWeight, S.bMelee = 0, 0; E.AUTH = true; E.mv.MaxWalkSpeed = 300; E.tick(5)
 end
 
 -- riding: the pawn becomes the animal and back; the ESP must not disappear -----
