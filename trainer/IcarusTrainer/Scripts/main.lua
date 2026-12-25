@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -38,11 +38,6 @@ local CFG = {
     SEARCH_GAP = 0.15,      -- at least this long between two object searches
     COST_K = 150,           -- a search that took c seconds is repeated after c * COST_K seconds at the earliest
     TAG = "ICT_",           -- prefix of every widget we create
-    COMPS_PER_FRAME = 60,   -- foliage components classified per frame
-    INST_PER_FRAME = 40,    -- instance positions read per frame while components are new
-    INST_REFRESH = 6,       -- and once everything was read once
-    INST_MAX = 2000,        -- instances per component
-    REBUILD_SEC = 120,      -- foliage component list rebuilt this often
 }
 local FRAME = { hook = false, handle = nil }
 local reloadTrainer          -- defined after the main loop
@@ -52,9 +47,9 @@ local reloadTrainer          -- defined after the main loop
 ------------------------------------------------------------------------------
 local S = {
     -- visuals
-    esp = true, espCreature = true, espTame = true, espPlayers = true, espOre = true, espFarOre = true, espDeep = true, espExotic = true,
+    esp = true, espCreature = true, espTame = true, espPlayers = true, espOre = true, espDeep = true, espExotic = true,
     espCave = true, espPoint = true, espShip = true, espItem = true, espCorpse = false,
-    liveRange = 150, oreRange = 200, farRange = 300, deepRange = 1500, poiRange = 800, itemRange = 60,
+    liveRange = 150, oreRange = 300, deepRange = 1500, poiRange = 800, itemRange = 60,
     espMax = 60, oreMax = 40, espDist = true, espDots = true, espLevel = true, espHealth = 1, hpBar = 1, npcBones = true, plrBones = true, boneRange = 60, boneMax = 6, boneThick = 1.5,
     weakSpots = true, weakRange = 50, atkTimer = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
     boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
@@ -80,7 +75,6 @@ local BINDABLE = {
     { id = "esp",         name = "ESP",                 kind = "bool" },
     { id = "espCreature", name = "Creatures",           kind = "bool" },
     { id = "espOre",      name = "Ores",                kind = "bool" },
-    { id = "espFarOre",   name = "Far ore rocks",       kind = "bool" },
     { id = "espItem",     name = "Items",               kind = "bool" },
     { id = "infoOn",      name = "Stats panel",         kind = "bool" },
     { id = "freecam",     name = "Freecam",             kind = "bool" },
@@ -765,14 +759,12 @@ function UI.isA(a, cn, base)
     return UI.isa[k]
 end
 
-local INS                                -- far ore rocks, below
-local ESP = { list = {}, count = 0, names = {}, nextMerge = 0, nextSearch = 0, tames = {}, mem = {}, oreNames = {} }
+local ESP = { depSeen = {}, list = {}, count = 0, names = {}, nextMerge = 0, nextSearch = 0, tames = {}, mem = {}, oreNames = {} }
 ESP.KINDS = {
     { id = "creature", label = "Creatures",      setting = "espCreature", range = "liveRange", col = hx("#ff9a5a") },
     { id = "tame",     label = "Tames / mounts", setting = "espTame",     range = "liveRange", col = hx("#4dff6a") },
     { id = "player",   label = "Players",        setting = "espPlayers",  range = "poiRange",  col = hx("#58c8ff") },
     { id = "ore",      label = "Ores",           setting = "espOre",      range = "oreRange",  col = hx("#ffd45a") },
-    { id = "far",      label = "Far ore rocks",  setting = "espFarOre",   range = "farRange",  col = hx("#b89a4a") },
     { id = "deep",     label = "Deep ore",       setting = "espDeep",     range = "deepRange", col = hx("#e0b060") },
     { id = "exotic",   label = "Exotics",        setting = "espExotic",   range = "deepRange", col = hx("#d070ff") },
     { id = "cave",     label = "Caves",          setting = "espCave",     range = "poiRange",  col = hx("#c8b090") },
@@ -796,7 +788,6 @@ function ESP.hidden(a)
     local ok, h = pcall(function() return a.bHidden end)
     return ok and UI.yes(h)
 end
-function ESP.memKey(x, y, z) return math.floor(x / 100 + 0.5) .. ":" .. math.floor(y / 100 + 0.5) .. ":" .. math.floor(z / 100 + 0.5) end
 
 function ESP.playerName(a)
     local n
@@ -859,25 +850,32 @@ function ESP.READ.npc(a, e, cn)
 end
 function ESP.READ.voxel(a, e)
     if ESP.hidden(a) then return nil end                          -- waiting in the game's actor pool
-    local mk = ESP.memKey(e.x, e.y, e.z)
     local mined = false
     pcall(function() mined = UI.yes(a.VoxelState.bIsFullyMined) end)
-    local rn = UI.row(a, "VoxelSetupRow") or UI.row(a, "NonDeterministicVoxelSetup")
-    e.kind, e.mk = ESP.K.ore, mk
-    e.name = rn and UI.pretty((rn:gsub("_?[Vv]oxel_?", ""))) or "Ore"
-    if e.name == "" then e.name = "Ore" end
-    e.ore = ESP.oreOf(e.name)
-    if rn and not ESP.oreNames[rn] then ESP.oreNames[rn] = true; log("ore row: %s -> %s", rn, e.ore.label) end
-    local low = (rn or ""):lower()
-    if low:find("exotic", 1, true) or (low:find("meta", 1, true) and not low:find("metal", 1, true)) then e.kind = ESP.K.exotic; e.name = "Exotic rock" end
-    ESP.mem[mk] = { name = e.name, ore = e.ore, mined = mined }
     if mined then return nil end
+    -- name and type are read once per rock; the position tells whether the address is still the same rock
+    local m = ESP.mem[e.key]
+    if not m or m.x ~= e.x or m.y ~= e.y then
+        local rn = UI.row(a, "VoxelSetupRow") or UI.row(a, "NonDeterministicVoxelSetup")
+        local n = rn and UI.pretty((rn:gsub("_?[Vv]oxel_?", ""):gsub("_Normal$", ""))) or "Ore"
+        m = { x = e.x, y = e.y, name = n ~= "" and n or "Ore", kind = ESP.K.ore }
+        m.ore = ESP.oreOf(m.name)
+        local low = (rn or ""):lower()
+        if low:find("exotic", 1, true) or (low:find("meta", 1, true) and not low:find("metal", 1, true)) then m.kind, m.name = ESP.K.exotic, "Exotic rock" end
+        if m.name == "Metal" then m.name = "Iron" end            -- the game's row name for iron ore
+        if rn and not ESP.oreNames[rn] then ESP.oreNames[rn] = true; log("ore row: %s -> %s", rn, m.ore.label) end
+        ESP.mem[e.key] = m
+    end
+    e.kind, e.name, e.ore = m.kind, m.name, m.ore
     return e
 end
 function ESP.READ.deposit(a, e, cn)
     local left = tonumber(a.ResourceRemaining)
-    if UI.yes(a.IsEmptied) then return nil end
     local ty = UI.row(a, "Type")
+    local empty, hid = UI.yes(a.IsEmptied), ESP.hidden(a)
+    local k = cn .. " " .. tostring(ty) .. (empty and " emptied" or "") .. (hid and " hidden" or "") .. ((left or 0) > 0 and "" or " no amount")
+    ESP.depSeen[k] = (ESP.depSeen[k] or 0) + 1
+    if empty or hid then return nil end
     if cn:find("MetaDeposit") then e.kind, e.name = ESP.K.exotic, "Exotics"
     else
         e.kind, e.name = ESP.K.deep, "Deep " .. UI.pretty(ty or "ore")
@@ -934,7 +932,7 @@ ESP.SRC = {
     { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn" }, comp = true },
     { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn" }, range = "liveRange" },
     { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
-    { cls = "VoxelResource",         every = 4,  read = "voxel",  on = { "espOre", "espFarOre" }, range = "oreRange" },
+    { cls = "VoxelResource",         every = 8,  read = "voxel",  on = { "espOre", "espExotic" }, range = "oreRange" },
     { cls = "ResourceDeposit",       every = 15, read = "deposit",on = { "espDeep", "espExotic" }, range = "deepRange" },
     { cls = "BP_MetaDeposit_Uranium_C", every = 20, read = "fixed", kind = "exotic", name = "Uranium exotics", on = { "espExotic" }, range = "deepRange" },
     { cls = "BP_Exotic_Plant_C",     every = 20, read = "fixed", kind = "exotic", name = "Exotic plant", on = { "espExotic" }, range = "deepRange" },
@@ -986,6 +984,14 @@ function ESP.step(pc, pawn, now)
         if stop >= #J.all then
             src.out = J.out
             if src.comp then ESP.tames = J.tames end
+            if src.read == "deposit" then
+                local p = {}
+                for k, n in pairs(ESP.depSeen) do p[#p + 1] = n .. " x " .. k end
+                table.sort(p)
+                p = table.concat(p, " | ")
+                ESP.depSeen = {}
+                if p ~= ESP.depLast and now >= (ESP.depAt or 0) then ESP.depLast, ESP.depAt = p, now + 60; log("deposits in range: %s", p) end
+            end
             ESP.J = nil
             if src.first == nil then src.first = true; ESP.nextMerge = 0 end
         end
@@ -1032,11 +1038,10 @@ end
 function ESP.merge(pawn)
     local mx, my, mz = actorLoc(pawn)
     if not mx or not (S.esp or S.cardOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
-    local list, live, npcs = {}, {}, {}
+    local list, npcs = {}, {}
     for _, s in ipairs(ESP.SRC) do
         for _, e in ipairs(s.out or {}) do
             e.d = vlen(e.x - mx, e.y - my, e.z - mz)
-            if e.mk then live[e.mk] = true end
             if e.npc and e.d <= S.liveRange * 100 then npcs[#npcs + 1] = e end
             if S.esp and S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
                and not (e.ore and (e.kind.id == "ore" or e.kind.id == "deep") and not S["ore_" .. e.ore.id]) then
@@ -1046,7 +1051,6 @@ function ESP.merge(pawn)
         end
     end
     ESP.npcs = npcs
-    if S.esp and S.espFarOre then INS.collect(mx, my, mz, S.farRange * 100, live, list) end
     table.sort(list, function(p, q)
         local a, b = p.kind.id == "player" or p.always or false, q.kind.id == "player" or q.always or false
         if a ~= b then return a end
@@ -1055,24 +1059,13 @@ function ESP.merge(pawn)
     local out, ores, others = {}, 0, 0
     for _, e in ipairs(list) do
         if #out >= CFG.ESP_POOL then break end
-        if e.kind.id == "ore" or e.kind.id == "far" then
+        if e.kind.id == "ore" then
             if ores < S.oreMax then ores = ores + 1; out[#out + 1] = e end
         elseif others < S.espMax then others = others + 1; out[#out + 1] = e end
     end
     ESP.list, ESP.count = out, #out
 end
 
-------------------------------------------------------------------------------
--- Far ore rocks. The game keeps distant rocks as foliage instances (FLODFISMComponent) and
--- swaps in a VoxelResource actor near you. AFLOD.Descriptions says which foliage types turn
--- into voxel actors; the ore type is only known once the actor was there, so it is
--- remembered per position (ESP.mem) and used for the label afterwards.
-------------------------------------------------------------------------------
-INS = { comps = {}, byAddr = {}, all = {}, pos = 1, rebuildAt = 0, types = {}, typesRead = false }
-local function lastSeg(p)
-    p = tostring(p or "")
-    return (p:match("([^/%.]+)$") or p):lower()
-end
 local function toList(arr)
     local list = {}
     if type(arr) == "table" and not arr.ForEach then
@@ -1082,173 +1075,6 @@ local function toList(arr)
     end
     return list
 end
-function INS.soft(sp)                    -- path of a soft pointer: UE4SS hands over userdata, the engine converts it
-    local s
-    pcall(function() s = toStr(ksl():Conv_SoftObjectReferenceToString(sp)) end)
-    if s == "" or s == "None" then s = nil end
-    return s
-end
-function INS.forget()
-    INS.comps, INS.byAddr, INS.all, INS.pos, INS.rd, INS.found, INS.rebuildAt = {}, {}, {}, 1, nil, nil, 0
-    INS.types, INS.typesRead, INS.typeTry, INS.ref = {}, false, 0, 0
-end
-function INS.readTypes(pc)
-    local gs = UI.gameState(pc)
-    local fl = UI.sub(gs, "FLOD")
-    if not fl then return end
-    local n, hits, names = 0, 0, {}
-    for _, d in ipairs(toList(fl.Descriptions)) do
-        n = n + 1
-        local voxel = false
-        pcall(function()
-            for _, lv in ipairs(toList(d.Levels)) do
-                local c = lv.ActorReplacementClass
-                if valid(c) and c:GetFName():ToString():lower():find("voxel", 1, true) then voxel = true end
-            end
-        end)
-        if voxel then
-            local ft
-            pcall(function() ft = INS.soft(d.FoliageType) end)
-            if ft then INS.types[lastSeg(ft)] = true; hits = hits + 1; names[#names + 1] = lastSeg(ft) end
-        end
-    end
-    INS.typesRead = n > 0
-    if n > 0 then
-        table.sort(names)
-        log("far ores: %d foliage descriptions, %d turn into voxel ores: %s", n, hits, table.concat(names, ", "))
-    end
-end
-function INS.isOre(c)
-    local ft = UI.sub(c, "CachedFoliageType")
-    if ft then
-        local ok, n = pcall(function() return ft:GetFName():ToString() end)
-        if ok and INS.types[lastSeg(n)] then return true, n end
-    end
-    local m = UI.sub(c, "StaticMesh")
-    if m then
-        local ok, n = pcall(function() return m:GetFName():ToString() end)
-        if ok and n:lower():find("voxel", 1, true) then return true, n end
-        return false, ok and n or nil
-    end
-    return false
-end
-function INS.instancePos(c, idx)
-    local out = {}
-    pcall(function() c:GetInstanceTransform(idx, out, true) end)
-    local t = out.Translation and out or unwrap(out[1])
-    local tr = t and t.Translation
-    if tr and tr.X then return tr.X, tr.Y, tr.Z end
-    return nil
-end
-function INS.count(c)
-    local n = 0
-    pcall(function() n = tonumber(unwrap(c:GetInstanceCount())) or 0 end)
-    if n > 0 then return n end
-    pcall(function() n = tonumber(c.PerInstanceSMData:GetArrayNum()) or 0 end)
-    return n
-end
--- one small piece of work per frame
-function INS.tick(pc, now)
-    if not (S.esp and S.espFarOre) then return end
-    if not INS.typesRead and now >= (INS.typeTry or 0) then INS.typeTry = now + 20; pcall(INS.readTypes, pc); return end
-    if now >= INS.rebuildAt and INS.pos > #INS.all and not ESP.J and now >= ESP.nextSearch then
-        local t0 = UI.wall()
-        INS.all, INS.pos, INS.found, INS.seen, INS.rd = FindAllOf("FLODFISMComponent") or {}, 1, {}, {}, nil
-        local cost = UI.wall() - t0
-        INS.rebuildAt = now + math.max(#INS.all == 0 and 10 or CFG.REBUILD_SEC, cost * CFG.COST_K)
-        ESP.nextSearch = now + CFG.SEARCH_GAP
-        INS.cost = cost
-        return
-    end
-    if INS.found then
-        local stop = math.min(#INS.all, INS.pos + CFG.COMPS_PER_FRAME - 1)
-        for i = INS.pos, stop do
-            local c = INS.all[i]
-            if valid(c) then
-                local ore, n = INS.isOre(c)
-                if ore then
-                    local k = addr(c)
-                    local old = INS.byAddr[k]
-                    if old then old.c = c end
-                    INS.found[#INS.found + 1] = old or { c = c, key = k }
-                elseif n and not INS.logged then INS.seen[n] = true end
-            end
-        end
-        INS.pos = stop + 1
-        if INS.pos > #INS.all then
-            INS.comps, INS.byAddr = INS.found, {}
-            for _, e in ipairs(INS.comps) do INS.byAddr[e.key] = e end
-            log("far ores: %d foliage components, %d with ore rocks, search %.1f ms", #INS.all, #INS.comps, (INS.cost or 0) * 1000)
-            if #INS.comps == 0 and #INS.all > 0 and not INS.logged then
-                INS.logged = true
-                local ms = {}
-                for m in pairs(INS.seen) do ms[#ms + 1] = m end
-                table.sort(ms)
-                log("far ores: no ore meshes recognised; meshes: %s", table.concat(ms, ", ", 1, math.min(#ms, 120)))
-            end
-            INS.all, INS.pos, INS.found, INS.seen = {}, 1, nil, nil
-        end
-        return
-    end
-    INS.readStep()
-end
-function INS.readStep()
-    local n = #INS.comps
-    if n == 0 then return end
-    local R = INS.rd
-    if not R then
-        local e
-        for _, c in ipairs(INS.comps) do if not c.pts then e = c; break end end
-        local fresh = e ~= nil
-        if not e then INS.ref = (INS.ref or 0) % n + 1; e = INS.comps[INS.ref] end
-        if not valid(e.c) then e.pts = {}; e.br = nil; return end
-        R = { e = e, idx = 0, cnt = math.min(INS.count(e.c), CFG.INST_MAX), pts = {}, fresh = fresh }
-        INS.rd = R
-    end
-    if not valid(R.e.c) then INS.rd = nil; R.e.pts = R.e.pts or {}; return end
-    local stop = math.min(R.cnt, R.idx + (R.fresh and CFG.INST_PER_FRAME or CFG.INST_REFRESH))
-    for i = R.idx, stop - 1 do
-        local x, y, z = INS.instancePos(R.e.c, i)
-        if x then local p = R.pts; p[#p + 1], p[#p + 2], p[#p + 3] = x, y, z end
-    end
-    R.idx = stop
-    if R.idx >= R.cnt then
-        R.e.pts, INS.rd = R.pts, nil
-        INS.bound(R.e)
-        if not INS.first and #R.pts > 0 then INS.first = true; log("far ores: first component has %d instances, first at %.0f %.0f %.0f", R.cnt, R.pts[1], R.pts[2], R.pts[3]) end
-    end
-end
-function INS.bound(e)
-    local p, n = e.pts, #e.pts / 3
-    if n == 0 then e.br = nil; return end
-    local sx, sy, sz, r = 0, 0, 0, 0
-    for i = 1, #p, 3 do sx, sy, sz = sx + p[i], sy + p[i + 1], sz + p[i + 2] end
-    sx, sy, sz = sx / n, sy / n, sz / n
-    for i = 1, #p, 3 do r = math.max(r, vlen(p[i] - sx, p[i + 1] - sy, p[i + 2] - sz)) end
-    e.bx, e.by, e.bz, e.br = sx, sy, sz, r
-end
--- pure Lua: cached positions in range; the ones that are an actor right now or were mined are left out
-function INS.collect(mx, my, mz, range, live, list)
-    local r2 = range * range
-    for _, e in ipairs(INS.comps) do
-        local p = e.pts
-        if p and e.br and vlen(e.bx - mx, e.by - my, e.bz - mz) - e.br <= range then
-            for i = 1, #p, 3 do
-                local dx, dy, dz = p[i] - mx, p[i + 1] - my, p[i + 2] - mz
-                local d2 = dx * dx + dy * dy + dz * dz
-                if d2 <= r2 then
-                    local mk = ESP.memKey(p[i], p[i + 1], p[i + 2])
-                    local m = ESP.mem[mk]
-                    if not live[mk] and not (m and (m.mined or not S["ore_" .. m.ore.id])) then
-                        list[#list + 1] = { kind = ESP.K.far, x = p[i], y = p[i + 1], z = p[i + 2], d = math.sqrt(d2),
-                                            name = m and m.name or "Ore rock", col = m and m.ore.col or ESP.K.far.col }
-                    end
-                end
-            end
-        end
-    end
-end
-
 ------------------------------------------------------------------------------
 -- 3D boxes and tracer lines: thin Image widgets rotated with SetRenderTransformAngle
 -- (the G2 zone-line method).
@@ -1440,7 +1266,7 @@ function ESP.readHits(mont)
     if not ok then return nil end
     local H = ESP.hitsOf[name]
     if H then return H end
-    local strong, weak, seen = {}, {}, {}
+    local strong, weak, any, seen = {}, {}, {}, {}
     local function scan(asset, map)
         local okL, evs = pcall(function() return toList(asset.Notifies) end)
         for _, ev in ipairs(okL and evs or {}) do
@@ -1449,12 +1275,14 @@ function ESP.readHits(mont)
                 if not valid(o) then o = ev.NotifyStateClass end
                 if valid(o) then cls = className(o) end
                 local nn = toStr(ev.NotifyName) or ""
+                if cls:find("MontageNotify") then nn = toStr(o.NotifyName) or nn end
                 seen[cls .. ":" .. nn] = true
                 local t = map((tonumber(ev.LinkValue) or 0) + (tonumber(ev.TriggerTimeOffset) or 0))
                 if not t then return end
                 if cls:find("SetDamageEnabled") then if UI.yes(o.DamageEnabled) then strong[#strong + 1] = t end
                 elseif cls:find("ChooseDamageSource") then strong[#strong + 1] = t
-                elseif cls:find("MontageNotify") and (ESP.attackWord(nn) or nn:lower():find("hit") or nn:lower():find("damage") or nn:lower():find("fire")) then weak[#weak + 1] = t end
+                elseif cls:find("MontageNotify") and (ESP.attackWord(nn) or nn:lower():find("hit") or nn:lower():find("damage") or nn:lower():find("fire")) then weak[#weak + 1] = t
+                elseif cls:find("MontageNotify") then any[#any + 1] = t end
             end)
         end
     end
@@ -1471,7 +1299,7 @@ function ESP.readHits(mont)
             end
         end
     end)
-    local hits = #strong > 0 and strong or weak
+    local hits = #strong > 0 and strong or #weak > 0 and weak or (ESP.attackWord(name) and any or {})
     table.sort(hits)
     H = { t = {}, attack = #strong > 0 or ESP.attackWord(name), secs = {} }
     for _, t in ipairs(hits) do if #H.t == 0 or t - H.t[#H.t] > 0.15 then H.t[#H.t + 1] = t end end
@@ -1483,7 +1311,9 @@ function ESP.readHits(mont)
     local l = {}
     for k in pairs(seen) do l[#l + 1] = k end
     table.sort(l)
-    log("attack: montage %s, attack %s, %d hit(s), %d sections, notifies: %s", name, tostring(H.attack), #H.t, #H.secs, table.concat(l, ", "))
+    local at = {}
+    for _, t in ipairs(H.t) do at[#at + 1] = string.format("%.2f", t) end
+    log("attack: montage %s, attack %s, hits at [%s] s, %d sections, notifies: %s", name, tostring(H.attack), table.concat(at, " "), #H.secs, table.concat(l, ", "))
     return H
 end
 -- e.hitAt = clock time of the next hit, e.atk = an attack is running
@@ -2755,7 +2585,7 @@ function HUD.panel()
         local rows = 0
         for _, r in ipairs(HUD.ROWS) do if V[r.id] then rows = rows + 1 end end
         local extra = {}
-        if S.infoTemp and V.tin then extra[#extra + 1] = { "Body / outside", string.format("%d / %s", V.tin, V.tout and math.floor(V.tout) or "?") } end
+        if S.infoTemp and V.tin then extra[#extra + 1] = { "Body / outside", string.format("%.1f / %s C", V.tin / 100, V.tout and string.format("%.1f", V.tout / 100) or "?") } end
         if S.infoClock and V.clock then extra[#extra + 1] = { "Time", V.clock } end
         if S.infoBiome and V.biome then extra[#extra + 1] = { "Biome", UI.pretty(V.biome) } end
         local w, rh, eh = 250 * k, 30 * k, 20 * k
@@ -2928,8 +2758,7 @@ local function cardsFor(id)
             { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
             { title = "RANGE", items = {
                 { t = "slider", k = "liveRange", label = "Creatures / tames", min = 20, max = 500, step = 10, fmt = "%d m" },
-                { t = "slider", k = "oreRange", label = "Ores", min = 20, max = 500, step = 10, fmt = "%d m" },
-                { t = "slider", k = "farRange", label = "Far ore rocks", min = 50, max = 1500, step = 50, fmt = "%d m" },
+                { t = "slider", k = "oreRange", label = "Ores", min = 50, max = 3000, step = 50, fmt = "%d m" },
                 { t = "slider", k = "deepRange", label = "Deep ore / exotics", min = 100, max = 5000, step = 100, fmt = "%d m" },
                 { t = "slider", k = "poiRange", label = "Caves, points, players", min = 50, max = 5000, step = 50, fmt = "%d m" },
                 { t = "slider", k = "itemRange", label = "Items / corpses", min = 10, max = 200, step = 10, fmt = "%d m" },
@@ -3817,7 +3646,6 @@ function UI.onMapChange(why)
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
     ESP.forget()
     ESP.pnames, ESP.mem = {}, {}
-    INS.forget()
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
     PM.f, PM.ws = {}, nil
@@ -3953,7 +3781,6 @@ local function gameTick()
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)
-    UI.timed("esp.far", INS.tick, pc, now)
     ESP.statLog(now)
     if S.espFps == 0 or now - session.lastEsp >= (1 / S.espFps) - 0.0005 then
         session.lastEsp = now
@@ -4034,5 +3861,5 @@ reloadTrainer = function()
     else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
 end
 
-if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.INS, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT = ESP, S, INS, HUD, FC, SHOT end   -- mock tests only
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT = ESP, S, HUD, FC, SHOT end   -- mock tests only
 log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

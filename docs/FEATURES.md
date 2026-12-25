@@ -1,11 +1,11 @@
-# IcarusTrainer - features (0.2.0)
+# IcarusTrainer - features (0.2.1)
 
-The 0.2.0 features have not been run in the game yet. "Check" = the log line that shows whether it works.
+Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
 | Tab | Feature | Who | Check in UE4SS.log |
 |---|---|---|---|
 | Visuals | Creatures (name, level, health, red = after you), tames, players | all | `esp scan` |
-| Visuals | Ores by type, far ore rocks, deep ore, exotics | all | `ore row:`, `far ores:` |
+| Visuals | Ores by type, deep ore, exotics | all | `ore row:`, `deposits in range:` |
 | Visuals | Caves, geysers, hunting clues, dropship, grave, dropped items, corpses | all | `esp scan` |
 | ESP Style | Labels, text, boxes, update rates | all | |
 | ESP Style | Health bar (top / side) and number, bones | all | `bones:` |
@@ -25,7 +25,6 @@ The 0.2.0 features have not been run in the game yet. "Check" = the log line tha
 | World | Hour buttons, day length speed | host, solo | `time of day:` |
 
 ## How it works
-- **Far ore rocks:** distant rocks are foliage instances without an ore type. They read "Ore rock" until you were close once, then keep their name until the map changes. Mined rocks disappear.
 - **Object searches:** one class per frame, at least 0.15 s apart. A search that took c seconds is repeated after c x 150 seconds at the earliest.
 - **Time left:** drop during the last minute; needs 15 s, starts again when the value rises.
 - **Movement:** the game's current value x the slider. When the game sets a new value it becomes the new base.

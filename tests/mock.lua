@@ -137,7 +137,7 @@ function E.setup()
 
     -- me
     local st = U({ Health = 150, MaxHealth = 200, Stamina = 80, MaxStamina = 100, OxygenLevel = 500, MaxOxygen = 1000, FoodLevel = 300, MaxFood = 300,
-                   WaterLevel = 30, MaxWater = 300, InternalTemperature = 21, ExternalTemperature = 5, ModifiedExternalTemperature = 7,
+                   WaterLevel = 30, MaxWater = 300, InternalTemperature = 2675, ExternalTemperature = 500, ModifiedExternalTemperature = 2541,
                    CurrentAliveState = 0, Level = 12, CurrentBiome = row("Conifer") }, "PlayerCharacterState")
     for _, d in ipairs({ { "Health", "Health" }, { "Stamina", "Stamina" }, { "Oxygen", "OxygenLevel" }, { "Food", "FoodLevel" }, { "Water", "WaterLevel" } }) do
         st["GetMax" .. d[1]] = function(self) return self["Max" .. d[1]] end
@@ -186,6 +186,11 @@ function E.setup()
         m.GetAnimInstance = function() return m.anim end
         return m
     end
+    -- as in the log of 25 Dec: the event is called PlayMontageNotify, the real name sits in the object
+    function E.horseMontage(name, inner, t)
+        return U({ GetFName = function() return str(name) end, SlotAnimTracks = arr({}), CompositeSections = arr({}),
+            Notifies = arr({ { Notify = U({ NotifyName = str(inner) }, "AnimNotify_PlayMontageNotify"), NotifyName = str("PlayMontageNotify"), LinkValue = t, TriggerTimeOffset = 0 } }) }, "AnimMontage")
+    end
     function E.montage(name, hits, inSeq)
         local ev = {}
         for _, t in ipairs(hits) do
@@ -233,13 +238,14 @@ function E.setup()
         return actor("BP_VoxelRock_C", x, y, z, f)
     end
     E.voxel = voxel
-    E.iron = voxel("Voxel_Iron", 4000, 1000, 0)
+    E.iron = voxel("Metal_Normal", 4000, 1000, 0)
     E.gold = voxel("Gold_Voxel", 4500, -800, 0)
     E.stone = voxel("Stone", 4200, 300, 0)
     E.minedV = voxel("Copper", 4300, -300, 0, { mined = true })
     E.pooled = voxel("Titanium", 4100, 100, 0, { bHidden = true })
     E.deep = actor("BP_Deep_Mining_Ore_Deposit_C", 20000, 2000, 0, { Type = row("Platinum"), ResourceRemaining = 840 })
     E.meta = actor("BP_MetaDeposit_C", 30000, -3000, 0, { Type = row("Exotic"), ResourceRemaining = 150, IsEmptied = false })
+    E.metaH = actor("BP_MetaDeposit_C", 30000, 1000, 0, { Type = row("Exotic"), ResourceRemaining = 77, IsEmptied = false, bHidden = true })
     E.metaE = actor("BP_MetaDeposit_C", 30000, 3000, 0, { Type = row("Exotic"), ResourceRemaining = 0, IsEmptied = true })
     E.cave = actor("BP_InstancedCaveEntrance_C", 15000, 500, 0)
     E.geyser = actor("BP_EnzymeGeyser_C", 16000, -500, 0)
@@ -261,29 +267,7 @@ function E.setup()
     E.carried = item("BP_SkeletalItem_Bow_C", "Wood_Bow", 100, 50, { parent = friend })
     E.corpse = item("BP_Deer_Corpse_C", "Deer_Corpse", 1800, -300, { AISetupRowHandle = row("Deer") })
 
-    -- far rocks: one component whose foliage type turns into voxel actors, one of trees
-    local function fism(ft, mesh, pts)
-        local c = U({ CachedFoliageType = ft and named(ft, "FoliageType_InstancedStaticMesh") or nil, StaticMesh = named(mesh, "StaticMesh") }, "FLODFISMComponent")
-        c.pts, c.reads = pts, 0
-        c.GetInstanceCount = function() return #pts end
-        c.GetInstanceTransform = function(self, idx, out)
-            self.reads = self.reads + 1
-            local p = pts[idx + 1]
-            if not p then return false end
-            out.Translation, out.Scale3D = vec(p[1], p[2], p[3]), vec(1, 1, 1)
-            return true
-        end
-        return c
-    end
-    E.rocks = fism("FT_Rock_Metal_01", "SM_Rock_A", { { 25000, 1500, 0 }, { 26000, -1500, 0 }, { 4000, 1000, 0 }, { 4300, -300, 0 }, { 90000, 0, 0 } })
-    E.trees = fism("FT_Pine_01", "SM_Pine_A", { { 5000, 100, 0 }, { 5200, 100, 0 } })
-    E.byMesh = fism(nil, "SM_Voxel_GEN_02", { { 22000, 6000, 0 } })
-    local voxCls, treeCls = named("BP_VoxelRock_C", "BlueprintGeneratedClass"), named("BP_Tree_Pine_C", "BlueprintGeneratedClass")
-    E.flod = U({ Descriptions = arr({
-        { FoliageType = { __path = "/Game/FOL/FT_Rock_Metal_01.FT_Rock_Metal_01" }, Levels = arr({ { ActorReplacementClass = voxCls } }) },
-        { FoliageType = { __path = "/Game/FOL/FT_Pine_01.FT_Pine_01" }, Levels = arr({ { ActorReplacementClass = treeCls } }) },
-    }) }, "FLOD")
-    E.gameState = U({ FLOD = E.flod, ReplicatedActiveProspect = { ProspectID = str("PID-1"), LobbyName = str("My base"), ProspectDTKey = str("OpenWorld_Styx") } }, "BP_IcarusGameState_C")
+    E.gameState = U({ ReplicatedActiveProspect = { ProspectID = str("PID-1"), LobbyName = str("My base"), ProspectDTKey = str("OpenWorld_Styx") } }, "BP_IcarusGameState_C")
     local function comp() local c = U({ bVisible = true }, "SceneComponent"); c.SetVisibility = function(self, v) self.bVisible = v end; return c end
     E.sky = U({ ExponentialHeightFog = comp(), VolumetricCloud = comp(), PostProcess_SandStorm = pp() }, "BP_AtmosphereController_C")
     E.tod = U({ TimeScale = 1.0, hour = 13, min = 5 }, "TimeOfDaySubsystem")
@@ -396,7 +380,7 @@ function E.setup()
         IcarusNPCCharacter = { E.wolf, E.bear, E.dead, E.moa, E.trader },
         IcarusTamingComponent = { E.tameC, E.tameW },
         VoxelResource = { E.iron, E.gold, E.stone, E.minedV, E.pooled },
-        ResourceDeposit = { E.deep, E.meta, E.metaE },
+        ResourceDeposit = { E.deep, E.meta, E.metaE, E.metaH },
         InstancedCaveEntrance = { E.cave },
         EnzymeGeyser = { E.geyser },
         IcarusRocket = { E.ship },
@@ -404,7 +388,6 @@ function E.setup()
         StaticItem = { E.stick },
         SkeletalItem = { E.worn, E.carried, E.corpse, E.grave },
         IcarusCorpse = { E.corpse, E.grave },
-        FLODFISMComponent = { E.rocks, E.trees, E.byMesh },
         BP_AtmosphereController_C = { E.sky },
     }
 end

@@ -55,18 +55,18 @@ check(#E.touched == 0, "optional property of another class used: " .. tostring(E
 local function colOf(p) return E.find(p).col end
 check(colOf("Conifer Wolf  Lv")[2] < 0.1 and colOf("Speedy")[2] > 0.9, "creature colours")
 
--- far rocks: known ore at a mined / live position is not doubled, unknown ones are "Ore rock"
-local _, rocks = E.shown():gsub("Ore rock", "")
-check(rocks == 3, "far rocks: " .. rocks .. " of 3")
-check(E.logHas("far ores: 2 foliage descriptions, 1 turn into voxel ores: ft_rock_metal_01"), "foliage types")
-check(E.trees.reads == 0, "tree instances read")
--- walking away: the iron actor is gone, its rock is remembered by name; the mined one stays away
-E.byClass.VoxelResource = {}
-E.tick(200)
-s = E.shown()
-check(s:find("Iron  41m"), "remembered ore type"); check(not s:find("Copper"), "mined rock came back")
-E.byClass.VoxelResource = { E.iron, E.gold, E.stone, E.minedV, E.pooled }
-E.tick(200)
+check(not s:find("Normal") and not s:find("77 left"), "row suffix or hidden deposit shown")
+check(E.logHas("deposits in range: .*1 x BP_MetaDeposit_C Exotic hidden"), "deposit overview")
+-- names are read once per rock; a mined rock disappears, another rock at the same address is read again
+do
+    local n, row = 0, E.gold.VoxelSetupRow
+    E.gold.VoxelSetupRow = setmetatable({}, { __index = function(_, k) n = n + 1; return row[k] end })
+    E.tick(400); check(n == 0, "ore name read again: " .. n); E.gold.VoxelSetupRow = row
+    E.iron.VoxelState.bIsFullyMined = 1; E.tick(250); check(not E.shown():find("|Iron"), "mined rock stays")
+    E.iron.VoxelState.bIsFullyMined = 0; E.iron.VoxelSetupRow = E.row("Lithium_Normal"); E.iron.loc = E.vec(4100, 1000, 0); E.tick(250)
+    check(E.shown():find("|Lithium  42m"), "new rock keeps the old name")
+    E.iron.VoxelSetupRow = E.row("Metal_Normal"); E.iron.loc = E.vec(4000, 1000, 0); E.tick(250)
+end
 
 -- searches are spaced, one per frame, and an expensive one is repeated less often
 do
@@ -100,7 +100,7 @@ check(E.shown():find("Deer corpse  18m"), "corpse chip")
 -- info panel ---------------------------------------------------------------
 s = E.shown()
 check(s:find("Oxygen") and s:find("50%%") and s:find("13:05") and s:find("Conifer"), "stats panel")
-check(s:find("21 / 7"), "temperature")
+check(s:find("26%.8 / 25%.4 C"), "temperature")
 for i = 1, 70 do E.st.OxygenLevel = E.st.OxygenLevel - 2; E.tick(20) end          -- 2 per second, 360 left
 s = E.shown()
 check(s:find("|3 min|"), "time left (360 / 2 per s = 3 min)")
@@ -241,6 +241,9 @@ only({ atkTimer = true })
 E.wolf.Mesh.montage, E.wolf.Mesh.pos = E.montage("AM_Wolf_Bite", { 1.0 }, true), 0.3; E.tick(3)
 check(E.shown():find("HIT 1%.[12]s"), "time to the hit"); check(E.find("HIT 1").col[2] < 0.1, "attack label not red")
 E.wolf.Mesh.pos = 2.0; E.tick(3); check(E.shown():find("  ATTACK"), "after the hit")
+E.wolf.Mesh.montage, E.wolf.Mesh.pos = E.horseMontage("zebra_Attack_Montage", "Impact", 0.9), 0.2; E.tick(3)
+check(E.shown():find("HIT 0%.[67]s") and E.logHas("AnimNotify_PlayMontageNotify:Impact"), "hit moment of the horse")
+E.wolf.Mesh.montage = E.horseMontage("zebra_Sleep_Montage", "Impact", 0.9); E.tick(3); check(not E.shown():find("HIT"), "sleeping horse attacks")
 E.wolf.Mesh.montage = E.montage("AM_Wolf_Howl", {}, false); E.tick(3); check(not E.shown():find("ATTACK"), "howl shown as an attack")
 E.wolf.Mesh.montage = nil; E.tick(3)
 -- movement: 5 m/s to the right for 2 s = 10 m; turning bends it
