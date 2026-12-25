@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.2.1"
+local VERSION = "0.3.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -54,11 +54,13 @@ local S = {
     weakSpots = true, weakRange = 50, atkTimer = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
     boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
     -- info
-    infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12,
+    infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12, infoBg = 80,
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, sortBy = 0,
+    -- aim assist (creatures only)
+    aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
     -- navigation
     freecam = false, fcSpeed = 10, fcLook = 1.0, tpClient = true, tpAsk = false, tpRange = 500, marksOn = true, markRange = 5000, deathMark = true,
     -- world
@@ -92,6 +94,8 @@ local BINDABLE = {
     { id = "worldSpeed",  name = "Whole game speed",    kind = "num", neutral = 1.0, fmt = "x%.1f", host = true },
     { id = "npcBones",    name = "Creature bones",      kind = "bool" },
     { id = "shotPath",    name = "Shot path",           kind = "bool" },
+    { id = "aimOn",       name = "Aim assist on / off", kind = "bool" },
+    { id = "aim",         name = "Aim at creature",     kind = "held" },
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
@@ -124,6 +128,7 @@ for _, f in ipairs(BINDABLE) do
     S["kmode_" .. f.id] = 1
 end
 S.key_esp = "F6"
+S.key_aim, S.kmode_aim = "XBUTTON_ONE", 2
 
 -- keys that can be bound: UE4SS key name -> { Unreal FKey name (hold polling), label }
 local BINDKEYS = {}
@@ -149,6 +154,31 @@ do
     addKey("SUBTRACT", "Subtract", "Num -")
     addKey("DIVIDE", "Divide", "Num /")
     addKey("DECIMAL", "Decimal", "Num .")
+    for _, d in ipairs({
+        { "LEFT_MOUSE_BUTTON", "LeftMouseButton", "Mouse left" }, { "RIGHT_MOUSE_BUTTON", "RightMouseButton", "Mouse right" },
+        { "SPACE", "SpaceBar", "Space" }, { "RETURN", "Enter", "Enter" }, { "BACKSPACE", "BackSpace", "Backspace" }, { "DEL", "Delete", "Delete" },
+        { "PAGE_UP", "PageUp", "Page up" }, { "PAGE_DOWN", "PageDown", "Page down" },
+        { "UP_ARROW", "Up", "Arrow up" }, { "DOWN_ARROW", "Down", "Arrow down" }, { "LEFT_ARROW", "Left", "Arrow left" }, { "RIGHT_ARROW", "Right", "Arrow right" },
+        { "PAUSE", "Pause", "Pause" }, { "SCROLL_LOCK", "ScrollLock", "Scroll Lock" }, { "NUM_LOCK", "NumLock", "Num Lock" },
+        { "OEM_ONE", "Semicolon", ";" }, { "OEM_PLUS", "Equals", "=" }, { "OEM_COMMA", "Comma", "," }, { "OEM_MINUS", "Hyphen", "-" },
+        { "OEM_PERIOD", "Period", "." }, { "OEM_TWO", "Slash", "/" }, { "OEM_THREE", "Tilde", "`" }, { "OEM_FOUR", "LeftBracket", "[" },
+        { "OEM_FIVE", "Backslash", "\\" }, { "OEM_SIX", "RightBracket", "]" }, { "OEM_SEVEN", "Apostrophe", "'" },
+    }) do addKey(d[1], d[2], d[3]) end
+    -- UE4SS has no name for these: the game is asked for them every frame (poll), and in the menu
+    -- they are picked from a list. The first two are normal keys that have a job in the menu.
+    KEYS.pick = { "LEFT_MOUSE_BUTTON", "BACKSPACE" }
+    for _, d in ipairs({
+        { "LeftShift", "Shift left" }, { "RightShift", "Shift right" }, { "LeftControl", "Ctrl left" }, { "RightControl", "Ctrl right" },
+        { "LeftAlt", "Alt left" }, { "RightAlt", "Alt right" }, { "MouseScrollUp", "Wheel up" }, { "MouseScrollDown", "Wheel down" },
+        { "Gamepad_LeftTrigger", "Pad LT" }, { "Gamepad_RightTrigger", "Pad RT" }, { "Gamepad_LeftShoulder", "Pad LB" }, { "Gamepad_RightShoulder", "Pad RB" },
+        { "Gamepad_LeftThumbstick", "Pad L3" }, { "Gamepad_RightThumbstick", "Pad R3" },
+        { "Gamepad_FaceButton_Bottom", "Pad A" }, { "Gamepad_FaceButton_Right", "Pad B" }, { "Gamepad_FaceButton_Left", "Pad X" }, { "Gamepad_FaceButton_Top", "Pad Y" },
+        { "Gamepad_DPad_Up", "Pad up" }, { "Gamepad_DPad_Down", "Pad down" }, { "Gamepad_DPad_Left", "Pad left" }, { "Gamepad_DPad_Right", "Pad right" },
+    }) do
+        addKey(d[1], d[1], d[2])
+        BINDKEYS[d[1]].poll, BINDKEYS[d[1]].wheel = true, d[1]:find("Scroll") ~= nil
+        KEYS.pick[#KEYS.pick + 1] = d[1]
+    end
 end
 
 
@@ -836,7 +866,7 @@ function ESP.READ.npc(a, e, cn)
     local t = ESP.tames[e.key]
     if t and t.state > 0 then e.kind = ESP.K.tame else e.kind = ESP.K.creature end
     e.name, e.actor, e.npc = ESP.npcName(a, cn), a, true
-    e.cn = cn
+    e.cn, e.beast = cn, UI.isA(a, cn, "IcarusNPCGOAPCharacter")     -- traders and the like are no beasts
     if t and t.state == 0 and t.prog > 0 then e.note = string.format("taming %.0f%%", t.prog <= 1 and t.prog * 100 or t.prog) end
     if e.kind == ESP.K.tame and UI.isA(a, cn, "IcarusMountCharacter") then
         local mn
@@ -929,8 +959,8 @@ end
 
 -- every = seconds between two searches of the class; on = settings that need it; range = read further only inside it
 ESP.SRC = {
-    { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn" }, comp = true },
-    { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn" }, range = "liveRange" },
+    { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn", "aimOn" }, comp = true },
+    { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn", "aimOn" }, range = "liveRange" },
     { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
     { cls = "VoxelResource",         every = 8,  read = "voxel",  on = { "espOre", "espExotic" }, range = "oreRange" },
     { cls = "ResourceDeposit",       every = 15, read = "deposit",on = { "espDeep", "espExotic" }, range = "deepRange" },
@@ -948,7 +978,7 @@ ESP.SRC = {
     { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
 }
 function ESP.wanted(src)
-    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn") then return true end end
+    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn") then return true end end
     return false
 end
 function ESP.restart()                                          -- a setting changed: search again soon
@@ -1037,7 +1067,7 @@ end
 -- list to draw: distance and chip filters over the stored results, nearest first
 function ESP.merge(pawn)
     local mx, my, mz = actorLoc(pawn)
-    if not mx or not (S.esp or S.cardOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
+    if not mx or not (S.esp or S.cardOn or S.aimOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
     local list, npcs = {}, {}
     for _, s in ipairs(ESP.SRC) do
         for _, e in ipairs(s.out or {}) do
@@ -1556,6 +1586,30 @@ function PM.mul(id, obj, field, mult)
     PM.shared("w_" .. id, want); PM.shared("b_" .. id, st.base)
     if mult == 1 then PM.f[id] = nil end
 end
+-- Interact reach. The controller traces once for everybody who registered with a distance; the
+-- character registers itself at the start, so changing InteractionTraceDistance alone does nothing.
+function PM.reach(pc, pawn, mult)
+    local st = PM.f.reach
+    PM.mul("reach", pawn, "InteractionTraceDistance", mult)
+    st = st or PM.f.reach
+    if not st or not pc then return end
+    local mine = UI.sub(pc, "Pawn")
+    if not mine or addr(mine) ~= addr(pawn) then return end         -- never register an old character again
+    if st.reg ~= st.wrote then
+        st.reg = st.wrote
+        local ok, err = pcall(function() pc:RegisterForViewTraces(pawn, st.wrote) end)
+        local list = {}
+        pcall(function()
+            pc.ViewTraceRegistrations:ForEach(function(_, v) list[#list + 1] = string.format("%.0f", tonumber(unwrap(v).MaxDistance)) end)
+        end)
+        log("reach: trace distance %.0f %s, all registered: %s", st.wrote, ok and "registered" or ("failed: " .. tostring(err)), #list > 0 and table.concat(list, ", ") or "not readable")
+    end
+    if mult > 1 and not PM.reachSeen then
+        local d
+        pcall(function() local h = pawn.CachedActiveInteractableHit; if UI.yes(h.bBlockingHit) then d = tonumber(h.Distance) end end)
+        if d and d > st.base * 1.1 then PM.reachSeen = true; log("reach works: usable object at %.0f, the game's own reach is %.0f", d, st.base) end
+    end
+end
 PM.STATS = {
     { k = "keepHealth",  cur = "Health",      max = "GetMaxHealth",  set = "SetHealth" },
     { k = "keepStamina", cur = "Stamina",     max = "GetMaxStamina", set = "SetStamina" },
@@ -1590,7 +1644,7 @@ function PM.tick(pawn, now, auth)
         PM.mul("gravity", mv, "GravityScale", auth and S.gravity or 1)
     end
     PM.mul("time", pawn, "CustomTimeDilation", auth and val("timeScale") or 1)
-    PM.mul("reach", pawn, "InteractionTraceDistance", val("reach"))
+    PM.reach(getPC(), pawn, val("reach"))
     if auth then PM.refill(pawn) end
 end
 -- Whole game speed (host / solo): the engine's world time dilation. The game may use it itself
@@ -1617,7 +1671,7 @@ function PM.restore(pawn)
         for id, f in pairs({ walk = "MaxWalkSpeed", crouch = "MaxWalkSpeedCrouched", swim = "MaxSwimSpeed", jump = "JumpZVelocity", gravity = "GravityScale" }) do PM.mul(id, mv, f, 1) end
     end
     PM.mul("time", pawn, "CustomTimeDilation", 1)
-    PM.mul("reach", pawn, "InteractionTraceDistance", 1)
+    PM.reach(getPC(), pawn, 1)
 end
 function PM.speedNow(pawn)
     local v
@@ -2136,7 +2190,7 @@ function SHOT.weapon(pawn, now)
     return best
 end
 function SHOT.tick(pc, pawn, now)
-    if not S.shotPath then if SHOT.item then SHOT.forget() end return end
+    if not (S.shotPath or (S.aimOn and S.aimLead)) then if SHOT.item then SHOT.forget() end return end
     local c = SHOT.weapon(pawn, now)
     if not c then SHOT.pts = nil; return end
     local charged = className(c):lower():find("charge") ~= nil
@@ -2160,7 +2214,7 @@ function SHOT.tick(pc, pawn, now)
         local aim = S.shotAlways
         if not aim then pcall(function() aim = UI.yes(pawn.bIsAiming) end) end
         if charged and (power or 0) > 0.01 then aim = true end
-        if aim and SHOT.force and not S.freecam and Cam.ok then SHOT.calc(pawn, d) else SHOT.pts = nil end
+        if S.shotPath and aim and SHOT.force and not S.freecam and Cam.ok then SHOT.calc(pawn, d) else SHOT.pts = nil end
     end
     local q = SHOT.seek
     if q and now >= q.at and now >= ESP.nextSearch and not ESP.J then
@@ -2229,6 +2283,111 @@ function SHOT.draw()
     setLabel(l, string.format("%dm  %.1fs%s", math.floor(dist + 0.5), h[4], SHOT.guess and "  (fire once to measure)" or ""), SHOT.col, sx + 60, sy - 6)
 end
 ESP.extra[#ESP.extra + 1] = SHOT.draw
+
+------------------------------------------------------------------------------
+-- Aim assist: while its key is on, the view turns to the creature nearest to the crosshair.
+-- Wild creatures only: no players, no tames, no traders. Only the key of the target is kept,
+-- the actor comes from the creature list (dropped on every world change) and is checked each frame.
+------------------------------------------------------------------------------
+UI.AIM = { next = 0 }
+function UI.AIM.point(e)
+    local a = e.actor
+    if S.aimPart == 3 then
+        local best, bc
+        for _, n in ipairs(ESP.weakNames(a, e.cn)) do
+            local c = UI.sub(a, n)
+            local ok, l = pcall(function() return c and c:K2_GetComponentLocation() end)
+            if ok and l and l.X then
+                local dx, dy, dz = l.X - Cam.x, l.Y - Cam.y, l.Z - Cam.z
+                local cs = (dx * Cam.fx + dy * Cam.fy + dz * Cam.fz) / math.max(1, vlen(dx, dy, dz))
+                if not bc or cs > bc then best, bc = l, cs end
+            end
+        end
+        if best then return best.X, best.Y, best.Z end
+    end
+    if S.aimPart >= 2 then                                       -- head; also when a creature has no weak spot
+        local mesh = UI.sub(a, "Mesh")
+        local set = mesh and ESP.boneSet(mesh)
+        if set and set.head == nil then
+            set.head = false
+            for _, b in ipairs(set.bones) do
+                local n = b.name:lower()
+                if n:find("head", 1, true) and (not set.head or #b.name < #set.head.name) then set.head = b end
+            end
+        end
+        if set and set.head then
+            local ok, l = pcall(function() return mesh:GetSocketLocation(set.head.f) end)
+            if ok and l and l.X then return l.X, l.Y, l.Z end
+        end
+    end
+    return actorLoc(a)
+end
+function UI.AIM.ok(e) return e.npc and e.beast and e.kind == ESP.K.creature and e.actor and valid(e.actor) and not UI.dying(e.actor) end
+function UI.AIM.pick(pawn)
+    local c = {}
+    for _, e in ipairs(ESP.npcs or {}) do
+        if e.beast and e.kind == ESP.K.creature and e.d <= S.aimRange * 100 + 1000 and UI.AIM.ok(e) then
+            local x, y, z = UI.AIM.point(e)
+            if x then
+                local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
+                local l = math.max(1, vlen(dx, dy, dz))
+                local ang = math.deg(math.acos(clamp((dx * Cam.fx + dy * Cam.fy + dz * Cam.fz) / l, -1, 1)))
+                if l <= S.aimRange * 100 and ang <= S.aimCone then
+                    c[#c + 1] = { e = e, x = x, y = y, z = z, l = l, s = ang * (e.key == UI.AIM.key and 0.5 or 1) }
+                end
+            end
+        end
+    end
+    table.sort(c, function(a, b) return a.s < b.s end)
+    for i = 1, math.min(3, #c) do                                -- at most three traces per search
+        local t = c[i]
+        if not S.aimWalls then return t.e end
+        local h = FC.trace(pawn, { X = Cam.x + Cam.fx * 60, Y = Cam.y + Cam.fy * 60, Z = Cam.z + Cam.fz * 60 }, { X = t.x, Y = t.y, Z = t.z })
+        if not h or vlen(h.x - t.x, h.y - t.y, h.z - t.z) < 200 then return t.e end      -- nothing, or the creature itself
+    end
+end
+function UI.AIM.tick(pc, pawn, now)
+    local A = UI.AIM
+    local dt = clamp(now - (A.last or now), 0, 0.1)
+    A.last = now
+    if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
+    if UI.yes(pc.bShowMouseCursor) then A.key = nil; return end   -- inventory, map
+    if not Cam.update(pc) then return end
+    if now >= A.next then
+        A.next = now + 0.12
+        local e = A.pick(pawn)
+        if e and e.key ~= A.key then logOnce("aim" .. tostring(e.cn), "aim: %s at %.0f m", tostring(e.cn), e.d / 100) end
+        A.key = e and e.key or nil
+    end
+    if not A.key then return end
+    local e
+    for _, n in ipairs(ESP.npcs or {}) do if n.key == A.key then e = n; break end end
+    if not e or not A.ok(e) then A.key, A.next = nil, 0; return end
+    local x, y, z = A.point(e)
+    if not x then return end
+    local d = SHOT.ctl and SHOT.name and SHOT.load()[SHOT.name]
+    if S.aimLead and d and SHOT.force then                        -- measured weapon: flight time and drop
+        local sp, vx, vy, vz = SHOT.force * d.k, 0, 0, 0
+        pcall(function() local v = e.actor:GetVelocity(); vx, vy, vz = v.X, v.Y, v.Z end)
+        if sp > 300 then
+            local px, py, pz, t = x, y, z, 0
+            for _ = 1, 3 do
+                t = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 4)
+                px, py, pz = x + vx * t, y + vy * t, z + vz * t + 490 * d.g * t * t
+            end
+            x, y, z = px, py, pz
+        end
+    end
+    local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
+    local flat = vlen(dx, dy, 0)
+    if flat < 20 then return end
+    local r = pc:GetControlRotation()
+    local cp, cy = (r.Pitch + 180) % 360 - 180, r.Yaw
+    local ep = math.deg(math.atan(dz, flat)) - cp
+    local ey = (math.deg(math.atan(dy, dx)) - cy + 180) % 360 - 180
+    local k = 1 - (S.aimSmooth / 100) ^ (dt * 60)                 -- same speed at every frame rate
+    pc:SetControlRotation({ Pitch = clamp(cp + ep * k, -89, 89), Yaw = cy + ey * k, Roll = 0 })
+end
 
 ------------------------------------------------------------------------------
 -- Waypoints: markers.txt (name|prospect|x|y|z). Each prospect has its own list.
@@ -2572,9 +2731,13 @@ function HUD.over(x, y, w, h)            -- mouse on a panel and not on the menu
 end
 function HUD.frame(id, x, y, w, h, k)
     local hot = M.open and (HUD.drag and HUD.drag.id == id or (not HUD.drag and HUD.over(x, y, w, h)))
-    HUD.rect(x - 1, y - 1, w + 2, h + 2, hot and T.green or T.winEdge, hot and 1 or 0.9)
-    HUD.rect(x, y, w, h, T.winBg, 0.82)
-    HUD.rect(x, y, w, 2 * k, T.green, 1)
+    local a = S.infoBg / 100
+    local col, ea = hot and T.green or T.winEdge, hot and 1 or a
+    HUD.rect(x, y, w, h, T.winBg, a)                             -- the frame is made of lines, so it does not darken the background
+    HUD.rect(x - 1, y, 1, h, col, ea)
+    HUD.rect(x + w, y, 1, h, col, ea)
+    HUD.rect(x - 1, y + h, w + 2, 1, col, ea)
+    HUD.rect(x - 1, y, w + 2, 2 * k, T.green, hot and 1 or math.min(1, a * 1.5))
 end
 function HUD.panel()
     HUD.begin("info")
@@ -2802,6 +2965,16 @@ local function cardsFor(id)
                 { t = "toggle", k = "weakSpots", label = "Red circle on critical areas" },
                 { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
             } },
+            { title = "AIM ASSIST", items = {
+                { t = "toggle", k = "aimOn", label = "Aim at creatures while the key is held" },
+                { t = "seg", k = "aimPart", label = "Aim at", cols = 3, opts = { { 1, "Body" }, { 2, "Head" }, { 3, "Weak spot" } } },
+                { t = "slider", k = "aimSmooth", label = "Smoothing", min = 0, max = 97, step = 1, fmt = "%d%%" },
+                { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
+                { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
+                { t = "toggle", k = "aimWalls", label = "Only creatures in sight" },
+                { t = "toggle", k = "aimLead", label = "Lead and drop (measured weapons)" },
+                { t = "text", text = function() return "Key: " .. M.keyLabel(S.key_aim) .. " (change it in Keybinds). 0% = instant." end },
+            } },
             { title = "ATTACK TIMER", items = {
                 { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
                 { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
@@ -2826,6 +2999,7 @@ local function cardsFor(id)
                 { t = "toggle", k = "infoClock", label = "Clock" },
                 { t = "toggle", k = "infoBiome", label = "Biome" },
                 { t = "slider", k = "infoSize", label = "Panel size", min = 8, max = 22, step = 1, fmt = "%d" },
+                { t = "slider", k = "infoBg", label = "Background (both panels)", min = 0, max = 100, step = 5, fmt = "%d%%" },
                 { t = "text", text = "Time left needs 15 s of measuring." },
             } },
             { title = "CREATURE CARD", items = {
@@ -3164,10 +3338,15 @@ local function keyLabel(name)
     local b = BINDKEYS[name]
     return b and b.label or name
 end
+M.keyLabel = keyLabel
 
 local function bindStateText(f)
     if f.kind == "bool" then return S[f.id] and "ON" or "OFF", S[f.id] end
     if f.kind == "action" then return "press", false end
+    if f.kind == "held" then
+        if not isBound(f.id) then return "no key", false end
+        return S.aimOn and (BIND.on[f.id] and "ON" or "ready") or "off in Combat", S.aimOn and BIND.on[f.id] or false
+    end
     if not isBound(f.id) then return "always", true end
     local on = BIND.on[f.id] and true or false
     return on and ("ON " .. string.format(f.fmt, S[f.id])) or "OFF", on
@@ -3181,7 +3360,7 @@ local function drawKeysTab(cx, cy, cw, ch, k, fs)
     gText("KEY", colKey, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
     gText("MODE", colMode, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
     gText("STATE", colState, cy + 21 * k, T.dim, sfs, 1, 0.5, true)
-    local rh = math.min(28 * k, (ch - 40 * k - 34 * k) / #BINDABLE)
+    local rh = math.min(28 * k, (ch - 40 * k - 76 * k) / #BINDABLE)
     local y = cy + 40 * k
     for _, f in ipairs(BINDABLE) do
         local cyy = y + rh * 0.5
@@ -3211,7 +3390,20 @@ local function drawKeysTab(cx, cy, cw, ch, k, fs)
         gText(st, colState, cyy, on and T.green or T.dim, sfs, 1, 0.5, true)
         y = y + rh
     end
-    gText("Click a KEY box, then press a key.  Backspace = clear,  Esc = cancel.  Keys work while the menu is closed.",
+    if M.capture then                                            -- keys that can't be pressed here: click them
+        local cols, gap = 8, 4 * k
+        local bw, bh = (cw - 36 * k - gap * 7) / cols, 20 * k
+        for i, name in ipairs(KEYS.pick) do
+            local bx = x + ((i - 1) % cols) * (bw + gap)
+            local by = y + 4 * k + math.floor((i - 1) / cols) * (bh + gap)
+            local fn = function() M.captureKey(name, true) end
+            gCell(bx, by, bw, bh, false, hov(bx, by, bw, bh), k)
+            gText(keyLabel(name), bx + bw * 0.5, by + bh * 0.5, T.text, math.max(8, fs - 3), 0.5, 0.5)
+            hit(bx, by, bw, bh, fn)
+        end
+        return
+    end
+    gText("Click a KEY box, then press any key or click one of the list below.  Backspace = clear,  Esc = cancel.  Keys work while the menu is closed.",
           x, y + 12 * k, T.dim, math.max(8, fs - 3))
     gText("Sliders with a key are only active while their key is ON; the slider sets the strength.",
           x, y + 30 * k, T.dim, math.max(8, fs - 3))
@@ -3448,26 +3640,30 @@ end
 
 local keyHandlers = {}
 
-local function captureKey(name)
+function M.unhold(id)
+    BIND.on[id], BIND.down[id] = nil, nil
+end
+local function captureKey(name, picked)
     local id = M.capture
     M.capture = nil
     if name == "ESCAPE" then return end
-    if name == "BACKSPACE" or name == "DEL" then
-        S["key_" .. id] = ""; BIND.on[id] = nil
+    if name == "BACKSPACE" and not picked then
+        S["key_" .. id] = ""; M.unhold(id)
         toast(BINDABLE_BY_ID[id].name .. ": key cleared")
     elseif BINDKEYS[name] then
-        S["key_" .. id] = name; BIND.on[id] = nil
+        S["key_" .. id] = name; M.unhold(id)
         toast(BINDABLE_BY_ID[id].name .. " -> " .. BINDKEYS[name].label)
     else
-        toast("That key can't be bound"); return
+        toast("That key opens the menu"); return
     end
     saveSoon()
 end
+M.captureKey = captureKey
 
 local function fireToggles(name)
     local msgs = {}
     for _, f in ipairs(BINDABLE) do
-        if S["key_" .. f.id] == name and S["kmode_" .. f.id] == 1 then
+        if S["key_" .. f.id] == name and (S["kmode_" .. f.id] == 1 or f.kind == "action") then
             local on
             if f.kind == "action" then
                 if f.id == "fcTeleport" then FC.tpReq = true end
@@ -3480,7 +3676,7 @@ local function fireToggles(name)
             else
                 BIND.on[f.id] = not BIND.on[f.id]; on = BIND.on[f.id]
             end
-            if f.kind ~= "action" then
+            if f.kind ~= "action" and (f.kind ~= "held" or S.aimOn) then
                 msgs[#msgs + 1] = f.name .. (on and " ON" or " OFF") .. ((f.host and not M.auth) and " (host only)" or "")
             end
         end
@@ -3531,13 +3727,24 @@ for i, w in ipairs({ "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVE
     bind(w, function() typeChar(tostring(i - 1)) end)
 end
 bind("SPACE", function() typeChar(" ") end)
-for name in pairs(BINDKEYS) do bind(name) end
+for name, b in pairs(BINDKEYS) do if not b.poll then bind(name) end end
 
 -- Hold mode: ask the game every frame whether the key is held
 local function pollHoldKeys(pc)
     if M.open or not pc then return end
+    local seen = nil
     for _, f in ipairs(BINDABLE) do
         local kn = S["key_" .. f.id]
+        local pk = BINDKEYS[kn]
+        if pk and pk.poll and (S["kmode_" .. f.id] == 1 or f.kind == "action") and not (seen and seen[kn]) then     -- press of a key UE4SS has no name for
+            seen = seen or {}
+            seen[kn] = true
+            local fk = { KeyName = FName(pk.fkey) }
+            local ok, d = pcall(function() if pk.wheel then return pc:WasInputKeyJustPressed(fk) end return pc:IsInputKeyDown(fk) end)
+            d = ok and d == true
+            if d and not pk.was then fireToggles(kn) end
+            pk.was = d
+        end
         if kn ~= "" and S["kmode_" .. f.id] == 2 and f.kind ~= "action" and BINDKEYS[kn] then
             local ok, down = pcall(function() return pc:IsInputKeyDown({ KeyName = FName(BINDKEYS[kn].fkey) }) end)
             down = ok and down == true
@@ -3649,6 +3856,7 @@ function UI.onMapChange(why)
     FC.cam, FC.loc, FC.back, FC.menuOpen, FC.tpReq, FC.backReq = nil, nil, nil, false, false, false
     S.freecam = false
     PM.f, PM.ws = {}, nil
+    UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
     VIS.forget()
@@ -3778,6 +3986,7 @@ local function gameTick()
     UI.timed("prospect", WP.world, pc, now)
     UI.timed("measure", UI.measure, pc)
     UI.timed("freecam", FC.tick, pc, pawn, now)
+    UI.timed("aim", UI.AIM.tick, pc, pawn, now)
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)
@@ -3861,5 +4070,5 @@ reloadTrainer = function()
     else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
 end
 
-if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT = ESP, S, HUD, FC, SHOT end   -- mock tests only
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT, ICT_TEST.M, ICT_TEST.BIND = ESP, S, HUD, FC, SHOT, M, BIND end   -- mock tests only
 log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

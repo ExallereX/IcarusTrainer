@@ -140,12 +140,17 @@ check(E.proxy.sorted and E.proxy.sorted[1] == E.me.BackpackInventory and E.proxy
 E.AUTH = false; E.tick(10)
 check(E.mv.MaxWalkSpeed == 300 and E.mv.JumpZVelocity == 420 and E.me.CustomTimeDilation == 1, "client keeps multiplied movement")
 check(E.me.InteractionTraceDistance == 900, "reach is local")
+check(E.regs[E.me] == 900 and E.regs[E.bow] == 800 and E.pc.regCalls == 1, "reach not registered (or more than once)")
+check(E.logHas("reach: trace distance 900 registered"), "reach not in the log")
+E.me.CachedActiveInteractableHit = { bBlockingHit = 1, Distance = 610 }; E.tick(10)
+check(E.logHas("reach works: usable object at 610"), "far object not reported")
 E.st.OxygenLevel = 10; E.tick(20)
 check(E.st.OxygenLevel == 10, "client refilled oxygen")
 E.AUTH = true; E.tick(10)
 T.S.speed, T.S.jump, T.S.reach, T.S.timeScale, T.S.keepOxygen, T.S.keepWater, T.S.keepStamina = 1, 1, 1, 1, false, false, false
 E.tick(10)
 check(E.mv.MaxWalkSpeed == 300 and E.me.InteractionTraceDistance == 300, "values not back at x1")
+check(E.regs[E.me] == 300, "registered reach not back at x1")
 close()
 
 -- world -------------------------------------------------------------------
@@ -328,6 +333,86 @@ T.S.tpClient = true; E.AUTH = true; off(); close(); E.me.loc = E.vec(0, 0, 0)
 menu("Combat"); check(E.find("^ATTACK TIMER$"), "combat tab"); close()
 only({ npcBox = true, plrBox = true, npcBones = true, plrBones = true, weakSpots = true, atkTimer = true, movePred = true, shotPath = true })
 check(not errors(), tostring(errors()))
+
+
+-- aim assist -----------------------------------------------------------------
+do
+    local S = T.S
+    local function yawTo(x, y) return math.deg(math.atan(y, x)) end
+    local function reset() E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.held.ThumbMouseButton = nil; E.tick(20); E.pc.turns = 0 end
+    local w = E.wolf
+    local old = w.loc
+    w.loc = E.vec(3000, 300, 0)
+    S.espCreature, S.esp, S.cardOn, S.shotPath = false, false, false, false
+    S.aimPart, S.aimSmooth, S.aimCone, S.aimRange = 1, 0, 12, 80
+    reset(); E.held.ThumbMouseButton = true; E.tick(200); check(E.pc.turns == 0, "aims although it is off")
+    S.aimOn = true; reset(); E.tick(300); check(E.pc.turns == 0, "aims without its key")
+    E.held.ThumbMouseButton = true; E.tick(20)
+    check(near(E.ctrl.Yaw, yawTo(3000, 300), 0.2), "aim yaw with ESP off: " .. E.ctrl.Yaw)
+    S.aimSmooth = 90; reset(); E.held.ThumbMouseButton = true; E.tick(3)
+    check(E.ctrl.Yaw > 0 and E.ctrl.Yaw < 4, "smoothing: " .. E.ctrl.Yaw); E.tick(400)
+    check(near(E.ctrl.Yaw, yawTo(3000, 300), 0.2), "smoothing never arrives: " .. E.ctrl.Yaw)
+    S.aimSmooth = 0
+    reset(); E.ctrl.Yaw = 725; E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, 720 + yawTo(3000, 300), 0.2), "long way round: " .. E.ctrl.Yaw)
+    S.aimCone = 3; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "outside the angle"); S.aimCone = 12
+    S.aimRange = 20; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "outside the range"); S.aimRange = 80
+    E.wall = 1500; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "through a wall")
+    S.aimWalls = false; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns > 0, "wall check off"); S.aimWalls = true; E.wall = nil
+    E.pc.bShowMouseCursor = true; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "turns in the inventory"); E.pc.bShowMouseCursor = false
+    S.freecam = true; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "turns in freecam"); S.freecam = false; E.tick(5)
+    S.aimPart = 2; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 25), 0.2) and near(E.ctrl.Pitch, yawTo(3000, 60), 0.2), "head: " .. E.ctrl.Yaw .. " " .. E.ctrl.Pitch)
+    S.aimPart = 3; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, yawTo(3000, 40), 0.2), "weak spot: " .. E.ctrl.Yaw)
+    S.aimPart = 1
+    -- players, tames and traders are never a target
+    w.loc = E.vec(3000, 90000, 0); S.aimCone, S.aimRange = 40, 300
+    for _, o in ipairs({ E.friend, E.moa, E.trader }) do
+        local l = o.loc; o.loc = E.vec(3000, 300, 0); reset(); E.tick(300); E.held.ThumbMouseButton = true; E.tick(20)
+        local b = E.ctrl.Yaw; check(near(b, yawTo(5000, 2500), 0.3), "aims at " .. tostring(o.__class)); o.loc = l
+    end
+    -- measured weapon: lead and drop
+    w.loc = E.vec(3000, 0, 0); S.aimCone, S.aimRange = 12, 80; E.inHand = E.bow; reset(); E.tick(300)
+    w.vel = E.vec(0, 500, 0)
+    local shot = T.SHOT
+    E.held.ThumbMouseButton = true; E.tick(40)
+    local d = shot.load()[shot.name]
+    check(d and shot.force and E.ctrl.Yaw > 0.5 and E.ctrl.Pitch > 0.1, "no lead: " .. E.ctrl.Yaw .. " " .. E.ctrl.Pitch)
+    S.aimLead = false; reset(); E.held.ThumbMouseButton = true; E.tick(20); check(near(E.ctrl.Yaw, 0, 0.1) and near(E.ctrl.Pitch, 0, 0.1), "lead switched off")
+    S.aimLead = true; w.vel = nil
+    -- target dies: let go
+    w.loc = E.vec(3000, 300, 0); w.ActorState.CurrentAliveState = 1; E.tick(300); reset(); E.held.ThumbMouseButton = true; E.tick(20); check(E.pc.turns == 0, "aims at a dead creature")
+    w.ActorState.CurrentAliveState = 0; w.loc = old; reset(); E.inHand = nil
+    S.aimOn, S.esp, S.espCreature, S.cardOn = false, true, true, true; E.tick(300)
+end
+
+-- any key -------------------------------------------------------------------
+do
+    local S = T.S
+    local function cell(row) local w = assert(E.find("^" .. row .. "$"), row); E.click(w.slotRef.pos.X + 270 * S.menuSize / 13, w.slotRef.pos.Y); E.tick(3) end
+    menu("Keybinds")
+    cell("No fog"); check(E.find("^Wheel up$") and E.find("^Shift left$"), "key list missing")
+    E.press("OEM_FIVE"); E.tick(3); check(S.key_noFog == "OEM_FIVE", "symbol key: " .. S.key_noFog)
+    for _, n in ipairs({ "RIGHT_MOUSE_BUTTON", "SPACE", "DEL", "UP_ARROW", "PAUSE", "RETURN" }) do cell("No fog"); E.press(n); E.tick(3); check(S.key_noFog == n, n .. " not bound: " .. S.key_noFog) end
+    cell("No fog"); E.press("ESCAPE"); E.tick(3); check(S.key_noFog == "RETURN", "Esc changed the key")
+    cell("No fog"); E.press("BACKSPACE"); E.tick(3); check(S.key_noFog == "", "Backspace does not clear")
+    cell("No fog"); E.clickText("^Mouse left$"); E.tick(3); check(S.key_noFog == "LEFT_MOUSE_BUTTON", "left mouse: " .. S.key_noFog)
+    cell("No fog"); E.press("F8"); E.tick(3); check(S.key_noFog == "LEFT_MOUSE_BUTTON" and T.M.open, "menu key bound")
+    cell("No fog"); E.clickText("^Shift left$"); E.tick(3); check(S.key_noFog == "LeftShift", "shift: " .. S.key_noFog)
+    close()
+    S.noFog = false; E.tick(3); E.held.LeftShift = true; E.tick(10); check(S.noFog == true, "shift toggles once"); E.held.LeftShift = nil; E.tick(3)
+    E.held.LeftShift = true; E.tick(3); check(S.noFog == false, "second press"); E.held.LeftShift = nil; E.tick(3)
+    S.kmode_noFog = 2; E.held.LeftShift = true; E.tick(3); check(S.noFog == true, "hold on"); E.held.LeftShift = nil; E.tick(3); check(S.noFog == false, "hold off"); S.kmode_noFog = 1
+    S.key_noFog = "MouseScrollUp"; E.wheel.MouseScrollUp = true; E.tick(1); E.wheel.MouseScrollUp = nil; E.tick(2); check(S.noFog == true, "wheel"); S.noFog = false
+    S.key_noFog = "SPACE"; E.press("SPACE"); check(S.noFog == true, "space"); S.noFog, S.key_noFog = false, ""
+    E.tick(5)
+end
+
+-- panel background ------------------------------------------------------------
+do
+    menu("Info"); check(E.find("^Background %(both panels%)$"), "no background slider"); close()
+    local function big() local n = 0; for _, w in ipairs(E.widgets) do local c = w.col; if w.vis == 3 and w.slotRef and w.slotRef.size and w.slotRef.size.X > 200 and w.slotRef.size.Y > 80 and c and c[4] and c[4] > 0.01 then n = math.max(n, c[4]) end end return n end
+    T.S.infoBg = 100; E.tick(5); local a = big(); T.S.infoBg = 0; E.tick(5); local b = big(); T.S.infoBg = 80
+    check(near(a, 1, 0.01) and b == 0, "background strength: " .. a .. " " .. b)
+end
 
 -- keybinds, profiles, reload ------------------------------------------------
 E.press("F6"); E.tick(30); check(not E.shown():find("Conifer Wolf  Lv"), "F6 off"); E.press("F6"); E.tick(150)

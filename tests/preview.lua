@@ -69,3 +69,6 @@ for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Navi
     local o = render("menu-" .. tab:lower():gsub(" ", "-"))
     io.write(string.format("menu-%s.svg%s\n", tab:lower():gsub(" ", "-"), o > 0 and ("  (" .. o .. " texts past the screen edge)") or ""))
 end
+E.clickText("^Keybinds$"); E.tick(5)
+do local w = E.find("^No fog$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
+render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")

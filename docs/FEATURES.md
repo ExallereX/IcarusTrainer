@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.2.1)
+# IcarusTrainer - features (0.3.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -12,12 +12,14 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Weak spots | all | `weak spots:` |
 | Combat | Attack timer | all | `attack: montage` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
+| Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default | all | `aim:` |
 | Combat | Creature movement line | all | |
 | Player | Whole game speed | host, solo | `whole game speed:` |
+| Info | Background strength of both panels (`infoBg`, 80) | all | |
 | Info | Stats with time left, temperature, clock, biome, creature card | all | `info:` |
 | Player | Keep health / stamina / oxygen / food / water full | host, solo | `SetOxygen: ...` |
 | Player | Move speed, jump, gravity, time speed | host, solo | `walk: base ...` |
-| Player | Interact reach, backpack sort | all (host may refuse) | `reach: base`, `sort:` |
+| Player | Interact reach, backpack sort | all (host may refuse) | `reach: trace distance`, `reach works:`, `sort:` |
 | Navigation | Freecam, waypoints per prospect, death marker | all | `freecam look:`, `prospect:` |
 | Navigation | Freecam holds the character, YOU and START markers | all | `freecam:` |
 | Navigation | Teleport to crosshair / freecam / waypoint / back | all, server decides for clients | `teleport as client:` |
@@ -31,4 +33,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 - **Drawing:** this engine build has no rounded brushes, so ModernGUI is drawn with square corners.
 - **Teleport as a client:** the character is moved on your side; one second later the trainer checks whether the server left it there. "Ask the server instead" sends the game's own `Cheat_SetPlayerLocation` request; whether servers accept it from non-admins is not known.
 - **Shot path:** launch force from the weapon x a speed factor measured from your own projectile.
+- **Aim assist:** turns the view to the wild creature nearest to the crosshair (players, tames and traders are never a target). Smoothing 0% = instant. Lead and drop only with a weapon the shot path has measured. Off while the menu, the inventory or the freecam is open.
+- **Interact reach:** `RegisterForViewTraces(character, distance)` on the controller plus `InteractionTraceDistance`.
+- **Keys:** keys UE4SS knows are pressed to bind them; Shift / Ctrl / Alt, wheel and gamepad are clicked in the list. Symbol keys are named after a US keyboard. Esc, Insert and F8 can't be bound.
 - **Attack timer:** damage notifies of the running animation. "ATTACK" without a time = no such notify found.

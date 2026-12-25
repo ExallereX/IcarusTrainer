@@ -293,6 +293,16 @@ function E.setup()
     pc.FOV = function(self, v) self.fov = v end
     E.held = {}
     pc.IsInputKeyDown = function(self, key) return E.held[key.KeyName:ToString()] == true end
+    E.wheel = {}
+    pc.WasInputKeyJustPressed = function(self, key) return E.wheel[key.KeyName:ToString()] == true end
+    pc.bShowMouseCursor = false
+    -- the game traces with the registered distance, not with the field of the character
+    E.regs = { [me] = 300, [E.bow] = 800 }
+    pc.RegisterForViewTraces = function(self, o, d) assert(E.regs[o], "unknown registrant"); E.regs[o] = d; self.regCalls = (self.regCalls or 0) + 1 end
+    pc.ViewTraceRegistrations = { ForEach = function(_, fn) for o, d in pairs(E.regs) do fn({ get = function() return o end }, { get = function() return { MaxDistance = d } end }) end end }
+    E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }
+    pc.GetControlRotation = function() return { Pitch = E.ctrl.Pitch, Yaw = E.ctrl.Yaw, Roll = 0 } end
+    pc.SetControlRotation = function(self, r) assert(r.Pitch and r.Yaw and r.Roll == 0); E.ctrl = r; self.turns = (self.turns or 0) + 1 end
     E.axis = {}
     pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
     E.proxy = U({ Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
@@ -406,7 +416,8 @@ for _, k in ipairs({ "LEFT_MOUSE_BUTTON", "INS", "F8", "UP_ARROW", "DOWN_ARROW",
     "RIGHT_ARROW", "RETURN", "BACKSPACE", "DEL", "ESCAPE", "SPACE", "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX",
     "SEVEN", "EIGHT", "NINE", "NUM_ZERO", "NUM_ONE", "NUM_TWO", "NUM_THREE", "NUM_FOUR", "NUM_FIVE", "NUM_SIX", "NUM_SEVEN",
     "NUM_EIGHT", "NUM_NINE", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F9", "F10", "F11", "F12", "XBUTTON_ONE", "XBUTTON_TWO",
-    "MIDDLE_MOUSE_BUTTON", "CAPS_LOCK", "TAB", "HOME", "END", "MULTIPLY", "ADD", "SUBTRACT", "DIVIDE", "DECIMAL" }) do Key[k] = k end
+    "MIDDLE_MOUSE_BUTTON", "CAPS_LOCK", "TAB", "HOME", "END", "RIGHT_MOUSE_BUTTON", "PAUSE", "SCROLL_LOCK", "NUM_LOCK",
+    "OEM_ONE", "OEM_TWO", "OEM_THREE", "OEM_FOUR", "OEM_FIVE", "OEM_SIX", "OEM_SEVEN", "OEM_PLUS", "OEM_COMMA", "OEM_MINUS", "OEM_PERIOD", "MULTIPLY", "ADD", "SUBTRACT", "DIVIDE", "DECIMAL" }) do Key[k] = k end
 for c = 65, 90 do Key[string.char(c)] = string.char(c) end
 E.binds = {}
 function RegisterKeyBind(k, fn) E.binds[k] = fn end

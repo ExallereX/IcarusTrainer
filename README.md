@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.3.0** aim assist for creatures (smoothing, angle, range, body / head / weak spot, lead and drop), background slider for the info panels, any key can be bound (mouse left / right, wheel, Shift / Ctrl / Alt, symbols, gamepad). Interact reach: the new distance is now registered with the controller's view trace; before, only a field nothing reads after the start was changed. Not run in the game yet.
 - **0.2.1** from the first in-game log: ores up to 3000 m (every ore is an actor all the time, the far ore rock search found nothing and is gone), clean ore names, temperature in degrees, hidden deposits left out, hit moment read from the montage notify object. Teleport request: second value (ProjectToNav) is true, as in the pak menu that is reported to work on servers.
 - **0.2.0** health bars, bones, weak spots, attack timer, shot path, creature movement line, teleport to crosshair, teleport as a client, whole game speed. Freecam: the character no longer walks, YOU marker and start point. First in-game test 25 Dec.
 - **0.1.0** first version. Framework from AstroTrainer 0.7.0. Not run in the game yet.

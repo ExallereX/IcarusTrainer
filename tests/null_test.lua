@@ -9,10 +9,11 @@ local function check(c, msg)
     end
     passed = passed + 1
 end
-local ON = "menuAnim = false\nkeepOxygen = true\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\n"
+local ON = "menuAnim = false\nkeepOxygen = true\naimOn = true\nkmode_aim = 2\naimPart = 3\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\n"
     .. "espCorpse = true\nplrLine = true\nkey_sortInv = F9\nkey_addMark = F10\nkey_freecam = F11\nkey_fcTeleport = F12\nkey_tpCross = F5\n"
 local function world() E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"; E.setup(); E.inHand, E.ground = E.bow, -200; E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true) end
 local function run()
+    E.held.ThumbMouseButton = true
     E.load(HERE .. "/out/run_null/IcarusTrainer/", ON); E.tick(330)
     for _, k in ipairs({ "F9", "F10", "F5", "F11", "F12" }) do E.press(k); E.tick(15) end
     E.press("INS"); E.tick(5); E.press("INS"); E.tick(5)

@@ -1,4 +1,4 @@
-IcarusTrainer 0.2.1  -  ICARUS (Steam), needs UE4SS 4.0.0
+IcarusTrainer 0.3.0  -  ICARUS (Steam), needs UE4SS 4.0.0
 
 INSTALL
   Either run IcarusTrainer-Installer.exe, or copy the folder IcarusTrainer to
@@ -6,7 +6,9 @@ INSTALL
   Start the game and enter a prospect. The trainer starts about 5 seconds after you spawn.
 
 KEYS
-  INSERT / F8   menu        F6   ESP on / off        more in the Keybinds tab
+  INSERT / F8   menu        F6   ESP on / off
+  MOUSE 4 (hold)   aim at creature, after "Aim assist" is switched on in Combat
+  All keys can be changed in the Keybinds tab: keyboard, mouse, wheel, Shift/Ctrl/Alt, gamepad.
 
 HOST / SOLO ONLY
   Survival refill, movement, game speed and time of day. On a friend's server or a
