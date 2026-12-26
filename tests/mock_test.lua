@@ -562,29 +562,36 @@ end
 
 -- ore miner -----------------------------------------------------------------------
 do
-    local S, me = T.S, E.me.loc
-    local function reset(auth, x) E.AUTH = auth; S.mineOn = false; E.tick(5); E.mineAsk = {}; E.me.loc = E.vec(x or 3800, 1000, 0)
-        for _, v in ipairs({ E.iron, E.gold, E.stone }) do v.VoxelState.bIsFullyMined, v.VoxelState.MinedSpheres = 0, {} end; S.mineOn = true end
-    local asked = function() return table.concat(E.mineAsk, " ") end
+    local S, me, hand = T.S, E.me.loc, E.inHand
+    local bag = E.me.BackpackInventory; local w0 = bag.CurrentWeight
+    local function reset(auth, x, item) E.AUTH = auth; S.mineOn = false; E.tick(5); E.mineAsk = {}; E.me.loc = E.vec(x or 3700, 1000, 0); E.inHand = item or E.pick; bag.CurrentWeight = 1000
+        for _, v in ipairs({ E.iron, E.gold, E.stone }) do v.VoxelState.bIsFullyMined, v.VoxelState.MinedSpheres, v.solid = 0, {}, nil end; S.mineOn = true end
+    local function pay(g, last) return function(v, n) local m = v.VoxelState.MinedSpheres; m[#m + 1] = { Radius = 60 }; bag.CurrentWeight = bag.CurrentWeight + g; if n >= last then v.VoxelState.bIsFullyMined = 1 end end end
     S.esp, S.cardOn, S.aimOn = false, false, false                    -- works without the ESP
-    -- radius in cm, a rock needs 150
-    E.mine = function(v, r) if r >= 50 then v.VoxelState.MinedSpheres[#v.VoxelState.MinedSpheres + 1] = { Radius = r } end; if r >= 150 then v.VoxelState.bIsFullyMined = 1 end end
-    reset(true); E.tick(400); check(asked() == "1 5 50 150", "ladder in cm: " .. asked()); check(E.logHas("unit cm") and E.logHas("ore miner: Iron mined, radius 150"), "miner log")
-    -- radius in metres: must never go above 4
-    E.mine = function(v, r) v.VoxelState.MinedSpheres[#v.VoxelState.MinedSpheres + 1] = { Radius = r * 100 }; if r >= 4 then v.VoxelState.bIsFullyMined = 1 end end
-    reset(true); E.tick(400); check(asked() == "1 2 4", "ladder in metres: " .. asked())
-    -- out of range, type switched off, already mined
-    reset(true, 3500); E.tick(400); check(asked() == "", "too far away: " .. asked())
-    S.ore_iron = false; reset(true); E.tick(400); check(asked() == "", "type is off: " .. asked()); S.ore_iron = true
-    reset(true); E.iron.VoxelState.bIsFullyMined = 1; E.tick(400); check(asked() == "", "mined rock asked again")
-    -- state not readable: never above 5
-    E.mine = nil; reset(true); E.iron.VoxelState.MinedSpheres = nil; E.tick(400); check(asked() == "1 5", "blind: " .. asked())
-    -- no reaction: full ladder once, then a pause for this rock
-    reset(true); E.tick(400); check(asked() == "1 5 50 150 300 450", "no reaction: " .. asked()); check(S.mineOn, "off after one rock")
+    E.mine = pay(200, 5); reset(true); E.wall = 3750; E.tick(400); E.wall = nil
+    check(#E.mineAsk == 5, "hits until the rock is finished, wall between: " .. #E.mineAsk); check(bag.CurrentWeight == 2000 and E.logHas("rock finished"), "ore not paid")
+    for i, h in ipairs(E.mineAsk) do
+        check(h.rock == E.iron and near(math.sqrt((h.p.X - 4000) ^ 2 + (h.p.Y - 1000) ^ 2 + h.p.Z ^ 2), 100, 1), "hit is not on the surface")
+        check(i == 1 or h.t - E.mineAsk[i - 1].t >= 1, "faster than a pickaxe")
+    end
+    check(E.mineAsk[1].p.Z ~= E.mineAsk[4].p.Z or E.mineAsk[1].p.Y ~= E.mineAsk[4].p.Y, "always the same point")
+    -- surface further than 4.5 m, type off, mined already, no surface left
+    E.mine = pay(200, 5); reset(true, 3400); E.tick(400); check(#E.mineAsk == 0, "too far away: " .. #E.mineAsk)
+    S.ore_iron = false; reset(true); E.tick(400); check(#E.mineAsk == 0, "type is off"); S.ore_iron = true
+    reset(true); E.iron.VoxelState.bIsFullyMined = 1; E.tick(400); check(#E.mineAsk == 0, "mined rock hit again")
+    reset(true); E.iron.solid = false; E.tick(400); check(#E.mineAsk == 0 and S.mineOn, "hit without a surface")
+    -- tool: bow, tool without mining power, nothing
+    reset(true, nil, E.bow); E.tick(200); check(#E.mineAsk == 0, "mines with a bow")
+    E.pickHit.ToolDamage.Mining_Radius = 0; reset(true); E.tick(200); check(#E.mineAsk == 0, "mines with a knife"); E.pickHit.ToolDamage.Mining_Radius = 60
+    -- ore disappears without pay: stops before the rock is wasted
+    E.mine = pay(0, 99); reset(true); E.tick(600); check(#E.mineAsk == 6 and not S.mineOn, "unpaid: " .. #E.mineAsk)
+    -- no reaction at all
+    E.mine = nil; reset(true); E.tick(3000); check(#E.mineAsk == 10 and not S.mineOn, "no reaction: " .. #E.mineAsk)
+    -- hit can't be sent
+    local inv = E.pickHit.InvokeHit; E.pickHit.InvokeHit = function() error("no") end; reset(true); E.tick(200); check(not S.mineOn and E.logHas("ore miner: hit failed"), "failed hit repeated"); E.pickHit.InvokeHit = inv
     -- as a client: works, and counts as safe after 15 s
-    E.mine = function(v, r) v.VoxelState.bIsFullyMined = 1 end
-    S.mineOk = false; reset(false); E.tick(100); check(asked() == "1", "client: " .. asked()); check(not S.mineOk, "safe too early"); E.tick(300); check(S.mineOk, "client not marked as safe")
-    S.mineOn, S.mineOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined = 0; E.tick(200)
+    E.mine = pay(200, 99); S.mineHitOk = false; reset(false); E.tick(150); check(#E.mineAsk > 3, "client: " .. #E.mineAsk); check(not S.mineHitOk, "safe too early"); E.tick(300); check(S.mineHitOk, "client not marked as safe")
+    S.mineOn, S.mineHitOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; E.inHand = hand; bag.CurrentWeight = w0; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined, E.iron.VoxelState.MinedSpheres = 0, {}; E.tick(200)
 end
 
 -- the overlay goes away while a menu of the game is open ------------------------

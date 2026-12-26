@@ -249,7 +249,25 @@ function E.setup()
     local function voxel(rn, x, y, z, f)
         f = f or {}
         f.VoxelSetupRow, f.VoxelState = row(rn), { bIsFullyMined = f.mined and 1 or 0, MinedSpheres = {} }
-        return actor("BP_VoxelRock_C", x, y, z, f)
+        local v
+        -- the ore mesh: a ball of 100 cm around the rock
+        f.GeneratedMeshComponent = U({ K2_LineTraceComponent = function(self, ...)
+            assert(select("#", ...) == 9, "K2_LineTraceComponent: 9 parameters")
+            local a, b, cx, _, _, hl, hn = ...
+            assert(cx == true and type(a.X) == "number")
+            if v.solid == false then return false end
+            local dx, dy, dz = b.X - a.X, b.Y - a.Y, b.Z - a.Z; local L = math.sqrt(dx * dx + dy * dy + dz * dz); dx, dy, dz = dx / L, dy / L, dz / L
+            local ox, oy, oz = a.X - v.loc.X, a.Y - v.loc.Y, a.Z - v.loc.Z
+            local B, C = ox * dx + oy * dy + oz * dz, ox * ox + oy * oy + oz * oz - 1e4
+            local D = B * B - C; if D < 0 then return false end
+            local t = -B - math.sqrt(D); if t < 0 or t > L then return false end
+            hl.X, hl.Y, hl.Z = a.X + dx * t, a.Y + dy * t, a.Z + dz * t
+            hn.X, hn.Y, hn.Z = (hl.X - v.loc.X) / 100, (hl.Y - v.loc.Y) / 100, (hl.Z - v.loc.Z) / 100
+            return true
+        end }, "ProceduralMeshComponent")
+        v = actor("BP_VoxelRock_C", x, y, z, f)
+        f.GeneratedMeshComponent.rock = v
+        return v
     end
     E.voxel = voxel
     E.iron = voxel("Metal_Normal", 4000, 1000, 0)
@@ -320,10 +338,14 @@ function E.setup()
     E.axis = {}
     pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
     E.mineAsk = {}
-    E.proxy = U({ Cheat_MineVoxels = function(self, l, r)
-        assert(math.type(r) == "integer"); E.mineAsk[#E.mineAsk + 1] = r
-        if E.mine then for _, v in ipairs({ E.iron, E.gold, E.stone }) do if math.abs(v.loc.X - l.X) + math.abs(v.loc.Y - l.Y) < 1 then E.mine(v, r) end end end
-    end, Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    me.QuickbarInventory = U({ CurrentWeight = 0 }, "Inventory")
+    E.pickHit = U({ ToolDamage = { Mining_Radius = 60, Mining_Efficiency = 1.0, Melee_Damage = 20 }, InvokeHit = function(self, h)
+        assert(h.bBlockingHit and h.Actor and h.Component and h.Component.rock == h.Actor and h.ImpactPoint.X and h.ImpactNormal.Z, "hit incomplete")
+        E.mineAsk[#E.mineAsk + 1] = { t = E.t, rock = h.Actor, p = h.ImpactPoint }
+        if E.mine then E.mine(h.Actor, #E.mineAsk) end
+    end }, "BP_ActionableBehaviour_Generic_Melee_C")
+    E.pick = actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function() return arr({ E.pickHit }) end })
+    E.proxy = U({ Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
 
@@ -343,6 +365,12 @@ function E.setup()
     local ksl = U({}, "KismetSystemLibrary")
     ksl.Conv_SoftObjectReferenceToString = function(self, sp) return sp and sp.__path and str(sp.__path) or nil end
     E.traceHit = nil
+    ksl.GetComponentBounds = function(self, ...)
+        assert(select("#", ...) == 4, "GetComponentBounds: 4 parameters")
+        local c, o, b = ...
+        if not c.rock then return end
+        o.X, o.Y, o.Z, b.X, b.Y, b.Z = c.rock.loc.X, c.rock.loc.Y, c.rock.loc.Z, 100, 100, 100
+    end
     ksl.LineTraceSingle = function(self, ...)
         assert(select("#", ...) == 12, "LineTraceSingle: 12 parameters")
         local _, _, _, _, _, _, _, out = ...

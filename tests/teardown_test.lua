@@ -117,7 +117,7 @@ untouched("world change while riding")
 for _, known in ipairs({ false, true }) do
     start()
     local S = ICT_TEST.S
-    E.AUTH = false; E.me.loc = E.vec(3800, 1000, 0); S.mineOk, S.mineOn = known, true
+    E.AUTH = false; E.me.loc = E.vec(3800, 1000, 0); E.inHand = E.pick; S.mineHitOk, S.mineOn = known, true
     E.tick(60); check(#E.mineAsk > 0, "miner did not ask")
     E.freeWorld(); E.hooks.loadmap(); untouched("world change while mining")
     check(S.mineOn == known and S.mineKick == not known, "after a kick: on " .. tostring(S.mineOn) .. ", known " .. tostring(known))

@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.6.0"
+local VERSION = "0.6.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,7 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
-    mineOn = false, mineRange = 4.5, mineOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
+    mineOn = false, mineRange = 4.5, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
@@ -1940,126 +1940,167 @@ function PM.boostTick(pc, pawn, now)
     B.any = any
     PM.shared("bs_any", any and 1 or 0)
 end
--- Ore miner: the game's own request Cheat_MineVoxels(position, radius) on the network proxy, sent for the
--- nearest rock of a switched-on type. It does not care about walls or ground. The unit of the radius is not
--- known, so it starts at 1 and grows only while nothing happens; if 1 or 5 work and the game's sphere is
--- 100 times as big, the unit is metres and it stays small. Otherwise 50 "m" would empty the whole cave.
-PM.MINE_CM, PM.MINE_M = { 1, 5, 50, 150, 300, 450 }, { 1, 2, 4 }
-function PM.mineState(a)                                         -- gone / mined, number of mined spheres, radius of the last one
+-- Ore miner: hits like the ones a pickaxe makes, so the game pays the ore out. Every second one point on the
+-- surface of the ore is looked up with a trace that only knows this one rock (walls and ground don't count)
+-- and handed to InvokeHit of the pickaxe in your hand.
+-- 0.6.0 used Cheat_MineVoxels instead: accepted from a client, radius in metres, but it DELETES the ore
+-- without paying (log and user, 26 Dec). Never use it for mining again.
+PM.MINE_P = { { 0, 0, 0 }, { 0.5, 0, 0.3 }, { -0.5, 0, 0.3 }, { 0, 0.5, 0.3 }, { 0, -0.5, 0.3 }, { 0, 0, 0.7 }, { 0.6, 0.6, 0 }, { -0.6, -0.6, 0 },
+    { 0.6, -0.6, -0.2 }, { -0.6, 0.6, -0.2 }, { 0.3, 0.1, -0.6 }, { -0.3, -0.1, -0.6 }, { 0.85, 0.2, 0.1 }, { -0.85, 0.2, 0.1 }, { 0.2, 0.85, 0.1 }, { 0.2, -0.85, 0.1 } }
+function PM.mineState(a)                                         -- gone / mined, number of mined spheres
     if not valid(a) or UI.dying(a) or ESP.hidden(a) then return true end
-    local done, n, r = false, nil, nil
+    local done, n = false, nil
     pcall(function() done = UI.yes(a.VoxelState.bIsFullyMined) end)
-    pcall(function()
-        local arr = a.VoxelState.MinedSpheres
-        n = #arr
-        if n > 0 then r = tonumber(unwrap(arr[n]).Radius) end
-    end)
-    return done, n, r
+    pcall(function() n = #a.VoxelState.MinedSpheres end)
+    return done, n
 end
 function PM.mineWeight(me)
-    local inv = UI.sub(me, "BackpackInventory")
-    return inv and tonumber(inv.CurrentWeight) or 0
+    local w = 0
+    for _, k in ipairs({ "BackpackInventory", "QuickbarInventory" }) do
+        local inv = UI.sub(me, k)
+        w = w + (inv and tonumber(inv.CurrentWeight) or 0)
+    end
+    return w
 end
-function PM.minePick(me, now, MN)
+-- the part of the held tool that hits things; nil and a reason without a mining tool
+function PM.mineTool(me)
+    local it
+    pcall(function() it = me:GetFocusedItemActor() end)
+    if not valid(it) then return nil, "Take a pickaxe in your hand." end
+    local ok, arr = pcall(function() return it:K2_GetComponentsByClass(lib("/Script/Icarus.ActionableBehaviour")) end)
+    for _, c in ipairs(ok and toList(arr) or {}) do
+        if valid(c) then
+            local cn = className(c)
+            if cn:find("Melee") or cn:find("Sledgehammer") then
+                local r, e, d
+                pcall(function() local t = c.ToolDamage; r, e, d = tonumber(t.Mining_Radius), tonumber(t.Mining_Efficiency), tonumber(t.Melee_Damage) end)
+                logOnce("mtool" .. className(it) .. tostring(r) .. tostring(e), "ore miner: tool %s (%s), mining radius %s, efficiency %s, melee damage %s", className(it), cn, tostring(r), tostring(e), tostring(d))
+                if (d or 0) > 0 and (r or 0) <= 0 then return nil, "This tool can't mine. Take a pickaxe." end
+                return c
+            end
+        end
+    end
+    return nil, "Take a pickaxe in your hand."
+end
+-- a point on what is left of the rock, not further than the range from your chest
+function PM.minePoint(me, e, MN)
+    local mesh = UI.sub(e.rock, "GeneratedMeshComponent")
+    local x, y, z = actorLoc(me)
+    if not mesh or not x then return nil end
+    z = z + 40
+    local o, b = {}, {}
+    pcall(function() ksl():GetComponentBounds(mesh, o, b, {}) end)
+    if not (o.X and b.X) then o, b = { X = e.x, Y = e.y, Z = e.z }, { X = 120, Y = 120, Z = 120 } end
+    local best, bd
+    for _ = 1, 8 do
+        MN.pi = (MN.pi or 0) % #PM.MINE_P + 1
+        local p = PM.MINE_P[MN.pi]
+        local tx, ty, tz = o.X + p[1] * b.X, o.Y + p[2] * b.Y, o.Z + p[3] * b.Z
+        local d = vlen(tx - x, ty - y, tz - z)
+        if d > 1 then
+            local k = (d + 300) / d                              -- a bit through the point: the surface may be behind it
+            local from, to = { X = x, Y = y, Z = z }, { X = x + (tx - x) * k, Y = y + (ty - y) * k, Z = z + (tz - z) * k }
+            local hl, hn, hit = {}, {}, false
+            local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, true, false, false, hl, hn, {}, {}) end)
+            if not ok then logOnce("mtrace", "ore miner: trace failed: %s", tostring(err)); return nil end
+            if UI.yes(hit) and hl.X then
+                local hd = vlen(hl.X - x, hl.Y - y, hl.Z - z)
+                if hd <= S.mineRange * 100 and (not bd or hd < bd) then best, bd = { mesh = mesh, from = from, to = to, p = hl, n = hn, d = hd }, hd end
+            end
+        end
+    end
+    return best
+end
+function PM.mineRock(me, now, MN)
     local x, y, z = actorLoc(me)
     if not x then return nil end
-    local best, bd, near
+    local best, bd, any
     for _, s in ipairs(ESP.SRC) do if s.read == "voxel" then
         for _, e in ipairs(s.out or {}) do
             local on = e.kind == ESP.K.exotic and S.espExotic or e.kind ~= ESP.K.exotic and e.ore and S["ore_" .. e.ore.id]
             if on and e.rock then
                 local d = vlen(e.x - x, e.y - y, e.z - z)
+                if not any or d < any.d then any = { d = d, name = e.name } end
                 if (MN.skip[e.key .. ":" .. math.floor(e.x)] or 0) <= now and (not bd or d < bd) then best, bd = e, d end
             end
         end
     end end
-    MN.near = best and string.format("%s %.1f m", best.name, bd / 100) or nil
-    if not best or bd > S.mineRange * 100 then return nil end
-    local gone, n = PM.mineState(best.rock)
-    local rx, ry = nil, nil
-    if not gone then rx, ry = actorLoc(best.rock) end
-    if gone or not rx or vlen(rx - best.x, ry - best.y, 0) > 50 then      -- mined, or the address is another rock by now
-        MN.skip[best.key .. ":" .. math.floor(best.x)] = now + 10
-        return nil
-    end
-    return { e = best, key = best.key .. ":" .. math.floor(best.x), n0 = n, step = MN.step or 1, w = PM.mineWeight(me) }
+    MN.near = any and string.format("%s %.1f m", any.name, any.d / 100) or nil
+    if not best or bd > S.mineRange * 100 + 800 then return nil end        -- big rocks: the surface can be much closer than the centre
+    return best, best.key .. ":" .. math.floor(best.x)
 end
-function PM.mineSend(pc, J, now, MN)
-    local px = UI.sub(pc, "BP_NetworkProxyComponent")
-    if not px then MN.next = now + 2; MN.job = nil; return end
-    local L = MN.unit == "m" and PM.MINE_M or PM.MINE_CM
-    J.r = L[math.min(J.step, #L)]
-    local ok, err = pcall(function() px:Cheat_MineVoxels({ X = J.e.x, Y = J.e.y, Z = J.e.z }, J.r) end)
-    MN.first = MN.first or now
-    MN.sent, J.at = now, now + (MN.auth and 0.7 or 1.5)
-    if not ok then
-        log("ore miner: request failed: %s", tostring(err))
-        S.mineOn, MN.job = false, nil
-        saveSoon(); toast("Ore miner: the game does not know the request, switched off")
-    end
-end
+function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Ore miner off: " .. msg) end
 function PM.mineTick(pc, me, now)
     if not S.mineOn then PM.MN = nil; return end
     local MN = PM.MN
-    if not MN then MN = { skip = {}, next = 0, fail = 0, count = 0 }; PM.MN = MN; ESP.restart() end
+    if not MN then MN = { skip = {}, next = 0, bad = 0, unpaid = 0, hits = 0, paid = 0, count = 0 }; PM.MN = MN; ESP.restart() end
     if now < MN.next then return end
     MN.next = now + 0.2
     MN.auth = hasAuth(me)
-    if not MN.auth and MN.first and not S.mineOk and now - MN.first > 15 then
-        S.mineOk, S.mineKick = true, false
-        saveSoon(); log("ore miner as client: still connected 15 s after the first request")
+    if not MN.auth and MN.first and not S.mineHitOk and now - MN.first > 15 then
+        S.mineHitOk, S.mineKick = true, false
+        saveSoon(); log("ore miner as client: still connected 15 s after the first hit")
     end
     local J = MN.job
-    if not J then
-        J = PM.minePick(me, now, MN)
-        if J then MN.job = J; PM.mineSend(pc, J, now, MN) end
-        return
+    if J then                                                    -- what did the last hit do?
+        local gone, n = PM.mineState(J.e.rock)
+        local w = PM.mineWeight(me)
+        local moved = gone or (n and n > (J.n or 0))
+        if now < J.at and not (moved and w > J.w) then return end
+        if now < J.min then return end
+        MN.job = nil
+        logOnce("mhit" .. MN.hits .. "/" .. tostring(MN.first), "ore miner: hit %d on %s at %.1f m: mined spheres %s -> %s, bags %d -> %d g%s", MN.hits, J.e.name, J.d / 100, tostring(J.n), tostring(n), J.w, w, gone and ", rock finished" or "")
+        if w > J.w then MN.paid, MN.unpaid = MN.paid + (w - J.w), 0 elseif moved then MN.unpaid = MN.unpaid + 1 end
+        if gone then
+            MN.count, MN.bad = MN.count + 1, 0
+            MN.skip[J.key] = now + 60
+        elseif moved then MN.bad, J.e.mineBad = 0, 0
+        else
+            MN.bad, J.e.mineBad = MN.bad + 1, (J.e.mineBad or 0) + 1
+            if J.e.mineBad >= 5 then MN.skip[J.key] = now + 60; J.e.mineBad = 0 end
+        end
+        if MN.unpaid >= 6 then PM.mineOff("the ore goes away but nothing arrives in your bags"); return end
+        if MN.bad >= 10 then PM.mineOff("the game does not react to the hits"); return end
     end
-    if now < J.at then return end
-    local gone, n, r = PM.mineState(J.e.rock)
-    local moved = n and n > (J.n0 or 0)
-    if moved and not MN.unit then
-        MN.unit = r and r / J.r > 20 and "m" or "cm"
-        log("ore miner: asked for radius %d, the game made a sphere of %s cm -> unit %s", J.r, tostring(r), MN.unit)
-        if MN.unit == "m" then J.step = 1 end
-    end
-    local L = MN.unit == "m" and PM.MINE_M or PM.MINE_CM
-    if gone then
-        MN.count, MN.fail, MN.step = MN.count + 1, 0, J.step
-        MN.skip[J.key], MN.job = now + 60, nil
-        log("ore miner: %s mined, radius %d, backpack %d -> %d g", J.e.name, J.r, J.w, PM.mineWeight(me))
-        return
-    end
-    if moved then MN.step = math.max(MN.step or 1, J.step); J.moved, J.n0 = true, n end
-    -- a bigger radius only when the state of the rock can be read: otherwise nobody knows whether it already works
-    if J.step < #L and (n ~= nil or J.step < 2) then
-        J.step = J.step + 1
-        PM.mineSend(pc, J, now, MN)
-        return
-    end
-    log("ore miner: %s not finished (%s), last radius %d, mined spheres %s", J.e.name, J.moved and "part of it is mined" or "no reaction", J.r, tostring(n))
-    MN.skip[J.key], MN.job = now + 60, nil
-    if not J.moved then
-        MN.fail = MN.fail + 1
-        if MN.fail >= 3 then S.mineOn = false; saveSoon(); toast("Ore miner: the game does not react, switched off") end
-    end
+    local tool, why = PM.mineTool(me)
+    MN.why = why
+    if not tool then return end
+    local e, key = PM.mineRock(me, now, MN)
+    if not e then return end
+    local gone, n = PM.mineState(e.rock)
+    local rx, ry = nil, nil
+    if not gone then rx, ry = actorLoc(e.rock) end
+    if gone or not rx or vlen(rx - e.x, ry - e.y, 0) > 50 then MN.skip[key] = now + 10; return end      -- mined, or another rock by now
+    local P = PM.minePoint(me, e, MN)
+    if not P then MN.skip[key] = now + ((e.mineMiss or 0) > 0 and 3 or 0.1); e.mineMiss = 1 - (e.mineMiss or 0); return end
+    local w = PM.mineWeight(me)
+    local ok, err = pcall(function()
+        tool:InvokeHit({ Time = P.d / math.max(vlen(P.to.X - P.from.X, P.to.Y - P.from.Y, P.to.Z - P.from.Z), 1), Distance = P.d,
+            Location = { X = P.p.X, Y = P.p.Y, Z = P.p.Z }, ImpactPoint = { X = P.p.X, Y = P.p.Y, Z = P.p.Z },
+            Normal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 }, ImpactNormal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 },
+            TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = e.rock, Component = P.mesh })
+    end)
+    if not ok then log("ore miner: hit failed: %s", tostring(err)); PM.mineOff("the hit could not be sent (see the log)"); return end
+    MN.hits, MN.first, MN.sent = MN.hits + 1, MN.first or now, now
+    MN.job = { e = e, key = key, n = n, w = w, d = P.d, min = now + 1, at = now + (MN.auth and 1.2 or 2) }
 end
--- world change right after the first requests as a client = most likely thrown out. No game call in here.
+-- world change right after the first hits as a client = most likely thrown out. No game call in here.
 function PM.mineLeave(now)
     local MN = PM.MN
     PM.MN = nil
-    if not MN or MN.auth or S.mineOk or not MN.sent or now - MN.sent > 10 then return end
+    if not MN or MN.auth or S.mineHitOk or not MN.sent or now - MN.sent > 10 then return end
     S.mineOn, S.mineKick = false, true
     saveSoon()
-    log("ore miner as client: world change %.1f s after a request, probably kicked -> switched off", now - MN.sent)
+    log("ore miner as client: world change %.1f s after a hit, probably kicked -> switched off", now - MN.sent)
 end
 function PM.mineText()
     local MN = PM.MN
-    if S.mineKick and not S.mineOn then return "Off: the server closed the connection right after a request." end
-    if not S.mineOn then return "Mines the types switched on in ORE TYPES, also through walls and ground." end
+    if S.mineKick and not S.mineOn then return "Off: the server closed the connection right after a hit." end
+    if not S.mineOn then return "Pickaxe in hand: hits the types switched on in ORE TYPES, also through walls and ground." end
     if not MN then return "Starting..." end
-    if MN.job then return "Mining " .. MN.job.e.name .. "... Done: " .. MN.count end
-    return (MN.near and "Nearest: " .. MN.near .. " (to its centre). " or "No ore of these types found. ") .. "Done: " .. MN.count
+    if MN.why then return MN.why end
+    if MN.job then return string.format("Mining %s: %d hits, %.1f kg", MN.job.e.name, MN.hits, MN.paid / 1000) end
+    return MN.near and "Nearest: " .. MN.near .. " (to its centre)." or "No ore of these types found."
 end
 function PM.boostText()
     if not PM.bsAuth then return "Host / solo only: a server kicks clients for this." end
@@ -3160,7 +3201,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { mineOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -3549,7 +3590,7 @@ local function cardsFor(id)
             } },
             { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
             { title = "ORE MINER", items = {
-                { t = "toggle", k = "mineOn", label = "Mine ores near you" },
+                { t = "toggle", k = "mineOn", label = "Mine ores near you (pickaxe)" },
                 { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
                 { t = "text", text = PM.mineText },
             } },

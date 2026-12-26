@@ -13,7 +13,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - No game call in `UI.onMapChange`. Every new cached object must be dropped there.
 - The world is huge: never add a FindAllOf outside `ESP.SRC` / `SHOT.learn`.
 - Survival, movement values and time of day only with authority. Whole game speed also as a client, on the own side only (user, 25 Dec); `Cheat_SetServerTimeDilation` changes it for everybody and is not used. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
-- Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` ("Client: ask the server instead"), `Cheat_AddStat` (tab Bonuses) and `Cheat_MineVoxels` (ore miner) are used, all off by default. `Cheat_AddStat` only with authority: a client gets disconnected 1-3 s after sending it (log 25 Dec). Treat the other native `Cheat_*` of `UNetworkProxyComponent` the same way. Account currency and talents are not touched.
+- Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` ("Client: ask the server instead") and `Cheat_AddStat` (tab Bonuses) are used, all off by default. `Cheat_AddStat` only with authority: a client gets disconnected 1-3 s after sending it (log 25 Dec). Treat the other native `Cheat_*` of `UNetworkProxyComponent` the same way. Account currency and talents are not touched.
 - `SetIgnoreMoveInput` does not stop walking here: freecam uses `DisableInput` on the pawn (`FC.hold`).
 - Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
 - Hits: a client only reports what it hit (`Server_OwningClientActionableHit`), no damage number. Never set `InteractHoldTime` to 0, a 0 s timer does not fire.
@@ -25,7 +25,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Menu text: give `gText` a `maxW` or use `M.textLines`; widths come from `UI.textW` (Roboto, points x 4/3). `tests/mock_test.lua` fails when texts overlap or leave the window. `tests/preview.lua` needs the Roboto font installed for true pictures.
 - The freecam is its own camera: `pc:FOV` alone is not enough, set its `CameraComponent`.
 - Aim assist targets `IcarusNPCGOAPCharacter` and worms (`IcarusPawn`, read by `ESP.READ.worm`), never players, tames or mounts (`IcarusMountCharacter`).
-- Ore miner (`PM.mineTick`): `Cheat_MineVoxels(position, radius)`, unit of the radius unknown (read `ore miner: ... unit` in a log). Never send a big radius first. As a client on by the user's wish (26 Dec); `PM.mineLeave` switches it off after a kick, keep that.
+- Ore miner (`PM.mineTick`): `InvokeHit(hit)` on the melee behaviour of the held pickaxe, surface point from `K2_LineTraceComponent` of the rock's own mesh. `Cheat_MineVoxels` works as a client (radius in metres) but deletes the ore without paying: never use it. Keep the stops (`unpaid`, `bad`) and `PM.mineLeave`.
 - Attacks are read for the nearest creatures in `ESP.attackScan`, on the screen or not; never tie it to the label loop. The ring shows time, the reach is not known.
 - Cards of a tab may need at most 850 units of height (`M.fullH`, tested). Reorder cards when one column gets too long.
 - Worms have no `Mesh`, capsule or `CurrentTarget`: body in `MainMesh`, target in `TargetActor`, level in `CurrentLevel`, mouth in `CritArea_Mouth`.
