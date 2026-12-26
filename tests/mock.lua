@@ -364,8 +364,12 @@ function E.setup()
         E.mineAsk[#E.mineAsk + 1] = { t = E.t, rock = h.Actor, p = h.ImpactPoint }
         if E.mine then E.mine(h.Actor, #E.mineAsk) end
     end }, "BP_ActionableBehaviour_Generic_Melee_C")
-    E.pick = actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function() return arr({ E.pickHit }) end })
-    E.proxy = U({ Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    E.dur = U({ Durability = 900, GetDurableData = function(self, out) out.Max_Durability = 1000 end }, "DurableComponent")
+    E.pickDur = { PropertyType = 6, Value = 900 }
+    E.pick = actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function(_, cls) return arr(cls == E.objects["/Script/Icarus.DurableComponent"] and { E.dur } or { E.pickHit }) end,
+        ItemData = { ItemStaticData = row("Iron_Pickaxe"), ItemDynamicData = arr({ { PropertyType = 7, Value = 1 }, E.pickDur }) } })       -- a struct, never empty
+    E.proxy = U({ Cheat_SetDurabilityOnFocusedItem = function(self, n) assert(math.type(n) == "integer"); self.fix = (self.fix or 0) + 1; self.fixTo = n; if E.noFix ~= true then E.pickDur.Value, E.dur.Durability = n, n end end,
+        Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
 
@@ -452,6 +456,7 @@ function E.setup()
         ["/Script/Engine.PostProcessVolume"] = cls("PostProcessVolume"),
         ["/Script/Engine.ShapeComponent"] = cls("ShapeComponent"),
         ["/Script/Icarus.ActionableBehaviour"] = cls("ActionableBehaviour"),
+        ["/Script/Icarus.DurableComponent"] = cls("DurableComponent"),
         ["/Script/Engine.PointLight"] = cls("PointLight"),
         ["/Script/Icarus.TimeOfDaySubsystem"] = cls("TimeOfDaySubsystem"),
         ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),

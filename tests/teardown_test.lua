@@ -113,6 +113,16 @@ E.moa.HasAuthority = E.me.HasAuthority; E.pc.Pawn = E.moa; E.tick(60); check(E.l
 E.freeWorld(); E.hooks.loadmap(); E.withWorm = true; E.setup(); E.t = E.t + 12; E.tick(500)
 untouched("world change while riding")
 
+-- repair as a client: thrown out right after a request -> off
+for _, known in ipairs({ false, true }) do
+    start()
+    local S = ICT_TEST.S
+    E.AUTH = false; E.inHand = E.pick; E.pickDur.Value = 100; S.repairOk, S.repairOn = known, true
+    E.tick(60); check((E.proxy.fix or 0) > 0, "no repair request")
+    E.freeWorld(); E.hooks.loadmap(); untouched("world change while repairing")
+    check(S.repairOn == known and S.repairKick == not known, "repair after a kick")
+end
+
 -- ore miner as a client: thrown out right after a request -> off, and it stays off
 for _, known in ipairs({ false, true }) do
     start()

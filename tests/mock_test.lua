@@ -659,6 +659,24 @@ do
     E.byClass.IcarusNPCCharacter = all; E.wall = nil; E.inHand = nil; S.aimCone, S.aimRange = 12, 80; E.tick(100)
 end
 
+-- durability ------------------------------------------------------------------------
+do
+    local S, px, D = T.S, E.proxy, E.pickDur
+    px.fix = 0; E.AUTH = true; E.inHand = E.pick; S.repairOn = true; E.tick(60); check(px.fix == 0, "repaired at 90 %")
+    D.Value = 790; E.tick(60); check(px.fix == 1 and px.fixTo == 1000 and D.Value == 1000, "not repaired at 79 %: " .. px.fix); check(E.logHas("repair: Iron Pickaxe 790 %-> 1000 of 1000"), "repair log")
+    menu("Weapons"); E.tick(5); check(E.shown():find("Iron Pickaxe: 1000 of 1000"), "durability text")
+    S.repairOn = false; D.Value = 950; E.tick(60); check(px.fix == 1, "repairs although off"); E.clickText("^Repair now$"); E.tick(60); check(px.fix == 2 and D.Value == 1000, "button"); close()
+    -- just taken into the hand: wait a second, the server could still see the old item
+    S.repairOn = true; E.inHand = nil; E.tick(20); D.Value = 100; E.inHand = E.pick; E.tick(12); check(px.fix == 2, "too early after the change"); E.tick(30); check(px.fix == 3, "not repaired after a second")
+    -- the server ignores it: three tries, then quiet
+    E.noFix = true; D.Value = 100; E.tick(1000); check(px.fix == 6 and E.logHas("NOT repaired"), "tries: " .. px.fix); E.noFix = nil
+    -- an item without durability
+    E.inHand = E.bow; E.tick(100); check(px.fix == 6, "asked for a bow without durability")
+    -- as a client: safe after 15 s
+    E.AUTH, E.inHand, S.repairOk = false, E.pick, false; D.Value = 100; E.tick(100); check(px.fix == 7 and not S.repairOk, "client"); E.tick(300); check(S.repairOk, "client not marked as safe")
+    S.repairOn, S.repairOk = false, false; E.AUTH = true; E.inHand = nil; D.Value = 900; E.tick(20)
+end
+
 -- currencies ------------------------------------------------------------------------
 do
     local C, S = T.UI.CUR, T.S

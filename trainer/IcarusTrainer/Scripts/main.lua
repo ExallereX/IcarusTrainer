@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.9.2"
+local VERSION = "0.10.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,6 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
+    repairOn = false, repairAt = 80, repairOk = false, repairKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
@@ -107,6 +108,8 @@ local BINDABLE = {
     { id = "ammoOn",      name = "Unlimited ammo",      kind = "bool" },
     { id = "wallShot",    name = "Shots through walls", kind = "bool" },
     { id = "mineOn",      name = "Ore miner",           kind = "bool" },
+    { id = "repairOn",    name = "Keep item repaired",  kind = "bool" },
+    { id = "repairNow",   name = "Repair item in hand", kind = "action" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
 -- ores by the words in the game's own row names; anything else is "Other"
@@ -3220,7 +3223,7 @@ local TABS = {
     { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
     { id = "combat",   name = "Combat",     title = "Head, aim, attack timer and prediction" },
-    { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, bow and shot path" },
+    { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, bow, shot path and durability" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
@@ -3261,7 +3264,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { repairOk = true, repairKick = true, mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -3519,6 +3522,106 @@ function UI.GUN.text()
     local t = U.A and U.A.n and "Magazine: " .. U.A.n .. ". " or ""
     if S.wallShot then t = t .. (U.unknown and "Fire this weapon once to measure it." or U.T and "Target: " .. U.T.name or "No creature near the crosshair.") end
     return t ~= "" and t or "Active."
+end
+
+------------------------------------------------------------------------------
+-- Durability: the game's own request Cheat_SetDurabilityOnFocusedItem(value) on the network proxy. It is made in
+-- Blueprint like the teleport request that a server accepts from a client (0.4.0), and it only knows the item in
+-- the hand. Never more than the item's own maximum.
+------------------------------------------------------------------------------
+UI.FIX = { next = 0 }
+function UI.FIX.read(me)
+    local it
+    pcall(function() it = me:GetFocusedItemActor() end)
+    if not valid(it) then return nil end
+    local ok, arr = pcall(function() return it:K2_GetComponentsByClass(lib("/Script/Icarus.DurableComponent")) end)
+    local c = toList(ok and arr or {})[1]
+    if not valid(c) then return nil end
+    local r = { key = addr(it), name = UI.pretty((UI.row(it.ItemData, "ItemStaticData") or className(it))) }
+    pcall(function() r.comp = tonumber(c.Durability) end)
+    pcall(function()                                             -- the value that is saved with the item
+        for _, d in ipairs(toList(it.ItemData.ItemDynamicData)) do
+            d = unwrap(d)
+            if tonumber(d.PropertyType) == 6 then r.data = tonumber(d.Value) end
+        end
+    end)
+    r.now = r.data or r.comp
+    local F = UI.FIX
+    if F.maxOf ~= r.key then
+        F.maxOf, F.max = r.key, nil
+        local out = {}
+        local okM, err = pcall(function() c:GetDurableData(out) end)
+        pcall(function() local o = out.Max_Durability ~= nil and out or unwrap(out[1]) or out; F.max = tonumber(o.Max_Durability) end)
+        logOnce("fix" .. r.name, "durability: %s, item %s, part %s, maximum %s%s", r.name, tostring(r.data), tostring(r.comp), tostring(F.max), okM and "" or " " .. tostring(err))
+    end
+    r.max = F.max
+    return r
+end
+function UI.FIX.tick(pc, me, now)
+    local F = UI.FIX
+    if not S.repairOn and not F.req and not F.job then F.I = nil; return end
+    if now < F.next then return end
+    F.next = now + 0.25
+    local auth = hasAuth(me)
+    if not auth and F.first and not S.repairOk and now - F.first > 15 then
+        S.repairOk, S.repairKick = true, false
+        saveSoon(); log("repair as client: still connected 15 s after the first request")
+    end
+    F.auth = auth
+    local I = UI.FIX.read(me)
+    if not I or not F.I or F.I.key ~= I.key then F.held, F.bad = now, 0 end
+    F.I = I
+    local J = F.job
+    if J then
+        if I and I.key == J.key and I.now and I.now >= J.want * 0.98 then
+            F.job, F.bad = nil, 0
+            logOnce("fixok" .. J.name .. tostring(auth), "repair: %s %d -> %d of %d after %.1f s", J.name, J.was, I.now, J.want, now - J.t)
+            if J.byKey then toast(J.name .. " repaired") end
+        elseif now > J.t + 2.5 then
+            F.job = nil
+            if I and I.key == J.key then
+                F.bad = F.bad + 1
+                logOnce("fixbad" .. J.name .. F.bad, "repair: %s NOT repaired, %d -> %s, wanted %d", J.name, J.was, tostring(I.now), J.want)
+                if J.byKey then toast("Repair: the server did not confirm it") end
+            end
+        end
+        return
+    end
+    local req = F.req
+    F.req = nil
+    if not I then if req then toast("Repair: take the item in your hand") end return end
+    if not I.now or not I.max or I.max <= 0 then if req then toast("Repair: this item has no durability") end return end
+    -- the server repairs what it sees in your hand: wait until the item has been there for a second
+    if now - F.held < 1 then F.req = req; return end
+    if I.now >= I.max or not (req or (S.repairOn and F.bad < 3 and I.now < I.max * S.repairAt / 100)) then
+        if req then toast(I.name .. " is not damaged") end
+        return
+    end
+    local px = UI.sub(pc, "BP_NetworkProxyComponent")
+    if not px then return end
+    local ok, err = pcall(function() px:Cheat_SetDurabilityOnFocusedItem(math.floor(I.max)) end)
+    if not ok then
+        log("repair: request failed: %s", tostring(err))
+        S.repairOn = false; saveSoon(); toast("Repair: the game does not know the request, switched off"); return
+    end
+    F.first, F.sent = F.first or not auth and now or nil, now
+    F.job = { key = I.key, name = I.name, was = I.now, want = I.max, t = now, byKey = req }
+end
+function UI.FIX.leave(now)                                       -- world change, no game call: thrown out right after a request?
+    local F = UI.FIX
+    if F.sent and F.auth == false and not S.repairOk and now - F.sent < 10 then
+        S.repairOn, S.repairKick = false, true
+        saveSoon()
+        log("repair as client: world change %.1f s after a request, probably kicked -> switched off", now - F.sent)
+    end
+    F.I, F.job, F.req, F.first, F.sent, F.maxOf, F.next = nil, nil, nil, nil, nil, nil, 0
+end
+function UI.FIX.text()
+    if S.repairKick and not S.repairOn then return "Off: the server closed the connection right after a request." end
+    if not S.repairOn then return "Repairs the item in your hand for free. Other items: take them in your hand once." end
+    local I = UI.FIX.I
+    if not I or not I.now or not I.max then return "Nothing with durability in your hand." end
+    return string.format("%s: %d of %d", I.name, I.now, I.max) .. ((UI.FIX.bad or 0) >= 3 and ". The server does not repair it." or "")
 end
 
 ------------------------------------------------------------------------------
@@ -4155,6 +4258,12 @@ local function cardsFor(id)
                 { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
                 { t = "seg", k = "shotAlways", label = "Show", cols = 2, opts = { { false, "While aiming" }, { true, "Weapon in hand" } } },
                 { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
+            } },
+            { title = "DURABILITY (ITEM IN HAND)", items = {
+                { t = "toggle", k = "repairOn", label = "Keep it repaired" },
+                { t = "slider", k = "repairAt", label = "Repair below", min = 20, max = 95, step = 5, fmt = "%d%%" },
+                { t = "button", label = "Repair now", fn = function() UI.FIX.req = true end },
+                { t = "text", text = UI.FIX.text },
             } },
         }
     elseif id == "boost" then
@@ -4815,6 +4924,7 @@ local function fireToggles(name)
                 if f.id == "tpCross" then FC.crossReq = true end
                 if f.id == "addMark" then onGameThread(function() WP.add("") end) end
                 if f.id == "sortInv" then withPawn(PM.sort) end
+                if f.id == "repairNow" then UI.FIX.req = true end
             elseif f.kind == "bool" then
                 setValue(f.id, not S[f.id]); on = S[f.id]
             else
@@ -5051,6 +5161,7 @@ function UI.onMapChange(why)
     log("world change (%s): old references dropped, trainer paused", tostring(why or "?"))
     UI.mapLoadAt, UI.mapArm, UI.leaving = os.clock(), true, nil
     PM.mineLeave(os.clock())
+    UI.FIX.leave(os.clock())
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -5216,6 +5327,7 @@ local function gameTick()
     UI.timed("freecam", FC.tick, pc, pawn, now)
     UI.timed("aim", UI.AIM.tick, pc, pawn, now)
     UI.timed("weapon", UI.GUN.tick, me, now)
+    UI.timed("repair", UI.FIX.tick, pc, me, now)
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)
