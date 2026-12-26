@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.7.0"
+local VERSION = "0.8.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -61,6 +61,7 @@ local S = {
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
+    curSel = 1, curAdd = 1000,
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
     aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
@@ -3179,7 +3180,7 @@ local TABS = {
     { id = "combat",   name = "Combat",     title = "Head, aim, bow, attack timer and prediction" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
-    { id = "boost",    name = "Bonuses",    title = "Stat bonuses for your character (host / solo, test)" },
+    { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
     { id = "keys",     name = "Keybinds",   title = "Keys for features" },
@@ -3282,6 +3283,159 @@ local function inRect(x, y, rx, ry, rw, rh) return x >= rx and x <= rx + rw and 
 local function hov(x, y, w, h) return inRect(Mouse.x, Mouse.y, x, y, w, h) end
 
 local toggleMenu, switchTab
+
+------------------------------------------------------------------------------
+-- Currencies of the orbital exchange: a list in the player's own save, Profile.json. The game reads the
+-- file again by itself, so it does not have to be closed (user, 26 Dec). Only files here, no game call.
+------------------------------------------------------------------------------
+UI.CUR = { MAX = 1000000, LIST = { { "Credits", "Ren" }, { "Exotic1", "Exotics" }, { "Exotic_Red", "Stabilized Exotics" }, { "Biomass", "Legendary Biomass" }, { "Exotic_Uranium", "Uranium Rods" } } }
+function UI.CUR.slurp(p)
+    local f = io.open(p, "rb")
+    if not f then return nil end
+    local s = f:read("a"); f:close()
+    return s
+end
+function UI.CUR.put(p, s)
+    local f = io.open(p, "wb")
+    if not f then return false end
+    local ok = f:write(s) ~= nil
+    ok = f:close() and ok
+    return ok and UI.CUR.slurp(p) == s
+end
+-- the list in the text: entries with the position of each number, and where the list ends. Anything unusual = nil
+function UI.CUR.parse(s)
+    if not s or not s:match("^\239?\187?\191?%s*{") or not s:match("}%s*$") then return nil, "not a profile" end
+    local _, n = s:gsub('"MetaResources"', "")
+    local a, b = s:find('"MetaResources"%s*:%s*%b[]')
+    if n ~= 1 or not a then return nil, "currency list not found" end
+    local p = s:find("[", a, true) + 1
+    local L = { stop = b }
+    while true do
+        local _, e, row, at, num, after = s:find('^%s*{%s*"MetaRow"%s*:%s*"([%w_]+)"%s*,%s*"Count"%s*:%s*()(%-?%d+)()%s*}', p)
+        if not e then break end
+        L[#L + 1] = { row = row, n = math.tointeger(tonumber(num)), from = at, to = after - 1 }
+        L.last, p = e, e + 1
+        local _, c = s:find("^%s*,", p)
+        if not c then break end
+        L.comma, p = true, c + 1
+        if not s:find("^%s*{", p) then return nil, "unknown form of the currency list" end
+    end
+    if not s:find("^%s*%]", p) then return nil, "unknown form of the currency list" end
+    return L
+end
+function UI.CUR.count(L, row) for _, m in ipairs(L) do if m.row == row then return m.n, m end end return 0 end
+function UI.CUR.with(s, row, n)
+    local L, why = UI.CUR.parse(s)
+    if not L then return nil, why end
+    local _, m = UI.CUR.count(L, row)
+    local out
+    if m then out = s:sub(1, m.from - 1) .. string.format("%d", n) .. s:sub(m.to + 1)
+    else
+        local item = string.format('{ "MetaRow": "%s", "Count": %d }', row, n)
+        if L.last then out = s:sub(1, L.last) .. ", " .. item .. s:sub(L.last + 1)
+        else out = s:sub(1, L.stop - 1) .. " " .. item .. " " .. s:sub(L.stop) end
+    end
+    local N = UI.CUR.parse(out)
+    if not N or UI.CUR.count(N, row) ~= n or #N ~= #L + (m and 0 or 1) then return nil, "check after the change failed" end
+    return out
+end
+-- your Profile.json: path from the installer, else the Steam accounts of this PC, last used first
+function UI.CUR.find()
+    local C = UI.CUR
+    local base = (os.getenv("LOCALAPPDATA") or "") .. "\\Icarus\\Saved\\"
+    if C.sep then base = base:gsub("\\", C.sep) end
+    local try = {}
+    local p = C.slurp(modDir .. "profile_path.txt")
+    p = p and p:match("^%s*(.-)%s*$")
+    if p and p ~= "" then try[1] = { path = p, id = p:match("(%d+)[/\\][^/\\]*$") or "?" } end
+    for _, root in ipairs({ modDir:match("^(.-[/\\])[Ss]team[Aa]pps[/\\]") or "", "C:\\Program Files (x86)\\Steam\\" }) do
+        local v = root ~= "" and C.slurp(root .. "config" .. (C.sep or "\\") .. "loginusers.vdf") or ""
+        for pass = 1, 2 do
+            for id, blk in v:gmatch('"(%d+)"%s*(%b{})') do
+                if (blk:lower():find('"mostrecent"%s*"1"') ~= nil) == (pass == 1) then
+                    try[#try + 1] = { path = base .. "PlayerData" .. (C.sep or "\\") .. id .. (C.sep or "\\") .. "Profile.json", id = id }
+                end
+            end
+        end
+    end
+    for _, t in ipairs(try) do
+        if C.parse(C.slurp(t.path)) then C.path, C.id, C.base = t.path, t.id, base; log("currencies: profile of account ..%s found", t.id:sub(-4)); return true end
+    end
+    logOnce("curfind", "currencies: no Profile.json found (%d places tried)", #try)
+    return false
+end
+function UI.CUR.read(now)                                        -- for the menu, every 2 s
+    local C = UI.CUR
+    if C.at and now - C.at < 2 then return C.L end
+    C.at = now
+    if not C.path and not C.find() then C.L, C.why = nil, "Profile.json not found. Run the installer, menu 9, once."; return nil end
+    local L, why = C.parse(C.slurp(C.path))
+    C.L, C.why = L, why
+    return L
+end
+function UI.CUR.set(row, n)
+    local C = UI.CUR
+    local s = C.path and C.slurp(C.path)
+    local out, why = C.with(s, row, n)
+    if not out then toast("Currency not changed: " .. tostring(why)); return false end
+    -- two copies outside PlayerData: the first state of the day and the last one
+    local b = C.base .. "IcarusTrainer_" .. C.id .. "_"
+    local day = b .. os.date("%Y-%m-%d") .. ".json"
+    if not ((C.slurp(day) or C.put(day, s)) and C.put(b .. "last.json", s)) then toast("Currency not changed: no backup possible"); return false end
+    if not C.put(C.path, out) then
+        C.put(C.path, s)
+        toast("Currency not changed: the file could not be written"); return false
+    end
+    C.at = nil
+    C.check = { row = row, n = n, at = os.clock() + 6 }
+    return true
+end
+function UI.CUR.add(amount)
+    local C = UI.CUR
+    local c = C.LIST[S.curSel] or C.LIST[1]
+    C.at = nil
+    local L = C.read(os.clock())
+    if not L then toast("Currency not changed: " .. tostring(C.why)); return end
+    local was = C.count(L, c[1])
+    local n = math.min(was + amount, math.max(C.MAX, was))
+    if n == was then toast(c[2] .. " is at the limit"); return end
+    if C.set(c[1], n) then
+        C.undo = { row = c[1], name = c[2], n = was }
+        toast(string.format("%s: %d -> %d", c[2], was, n))
+    end
+end
+function UI.CUR.back()
+    local u = UI.CUR.undo
+    if u and UI.CUR.set(u.row, u.n) then UI.CUR.undo = nil; toast(string.format("%s is back to %d", u.name, u.n)) end
+end
+function UI.CUR.tick(now)                                        -- did the game write its own number over it?
+    local C = UI.CUR
+    local k = C.check
+    if not k or now < k.at then return end
+    C.check = nil
+    local L = C.parse(C.slurp(C.path))
+    local n = L and C.count(L, k.row)
+    log("currencies: %s in the file after 6 s: %s, written %d", k.row, tostring(n), k.n)
+    if n ~= k.n then toast("The game changed this currency again, now " .. tostring(n)) end
+end
+function UI.CUR.card()
+    local C = UI.CUR
+    local L = C.read(os.clock())
+    local opts = {}
+    for i, c in ipairs(C.LIST) do opts[i] = { i, c[2] } end
+    local c = C.LIST[S.curSel] or C.LIST[1]
+    local items = { { t = "seg", k = "curSel", label = "Currency", cols = 2, opts = opts } }
+    if not L then items[2] = { t = "text", text = C.why or "Profile.json not found." }
+    else
+        items[2] = { t = "text", text = string.format("You have %d %s.", C.count(L, c[1]), c[2]) }
+        items[3] = { t = "seg", k = "curAdd", label = "Amount", cols = 4, opts = { { 100, "100" }, { 1000, "1,000" }, { 10000, "10,000" }, { 100000, "100,000" } } }
+        items[4] = { t = "button", label = SET.armed("curadd") and "Sure?" or string.format("Add %d %s", S.curAdd, c[2]), style = "solid",
+            fn = function() if SET.confirm("curadd", os.clock()) then C.add(S.curAdd) end end }
+        if C.undo then items[5] = { t = "button", label = string.format("Undo: %s back to %d", C.undo.name, C.undo.n), fn = C.back } end
+        items[#items + 1] = { t = "text", text = "Changes your own save file (a backup is made). Open the exchange again to see it." }
+    end
+    return { title = "ORBITAL EXCHANGE", items = items }
+end
 
 ------------------------------------------------------------------------------
 -- Info HUD: a stats panel (value, bar, time left) and a card for the creature you look at.
@@ -3761,7 +3915,8 @@ local function cardsFor(id)
                 { t = "slider", k = "bDraw", label = "Bow draw speed", min = 0, max = 300, step = 25, fmt = "+%d%%", host = true },
                 { t = "text", text = PM.boostText },
             } },
-            { title = "HOW IT WORKS", items = {
+            UI.CUR.card(),
+            { title = "HOW THE BONUSES WORK", items = {
                 { t = "text", text = "Uses the game's own cheat function." },
                 { t = "text", text = "Only your character. Switch off = bonus taken back." },
                 { t = "text", text = "UE4SS.log says 'arrived' or 'NOT seen' per bonus." },
@@ -4797,6 +4952,7 @@ local function gameTick()
     UI.timed("interact", PM.interact, me)
     if PM.otAt and now - PM.otAt < 2 and not M.auth then PM.pullCheck(now, PM.over, "pullOwn", "overweight as client") end
     UI.timed("boost", PM.boostTick, pc, me, now)
+    if UI.CUR.check then UI.timed("currency", UI.CUR.tick, now) end
     UI.timed("miner", PM.mineTick, pc, me, now)
     VIS.fcam = FC.cam
     UI.timed("world", VIS.tick, pc, me, now, M.auth)

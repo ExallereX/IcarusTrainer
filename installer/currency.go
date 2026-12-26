@@ -272,8 +272,9 @@ func editCurrencies() {
 		}
 		prof = profs[i-1]
 	}
-	if !needGameClosed("change currencies") {
-		return
+	// the trainer's own menu (Bonuses) uses the same file
+	if exists(modDir()) {
+		_ = os.WriteFile(filepath.Join(modDir(), "profile_path.txt"), []byte(prof), 0644)
 	}
 	for {
 		b, err := os.ReadFile(prof)
@@ -315,7 +316,7 @@ func editCurrencies() {
 			continue
 		}
 		was, _ := countOf(res, cur.row)
-		if !yes(fmt.Sprintf("  %s: %d -> %d. Save?", cur.name, was, n)) || !needGameClosed("change currencies") {
+		if !yes(fmt.Sprintf("  %s: %d -> %d. Save?", cur.name, was, n)) {
 			continue
 		}
 		bk, err := setCurrency(prof, cur.row, n)
@@ -324,5 +325,8 @@ func editCurrencies() {
 			continue
 		}
 		ok("%s is now %d. Backup: %s", cur.name, n, bk)
+		if gameRunning() {
+			note("Icarus is running: open the exchange again to see it.")
+		}
 	}
 }

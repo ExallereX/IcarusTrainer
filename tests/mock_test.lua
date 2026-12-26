@@ -605,6 +605,34 @@ do
     S.mineOn, S.mineHitOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; E.inHand = hand; bag.CurrentWeight = w0; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined, E.iron.VoxelState.MinedSpheres = 0, {}; E.tick(200)
 end
 
+-- currencies ------------------------------------------------------------------------
+do
+    local C, S = T.UI.CUR, T.S
+    local a = '{\r\n\t"UserID": "7656",\r\n\t"MetaResources": [\r\n\t\t{\r\n\t\t\t"MetaRow": "Refund",\r\n\t\t\t"Count": 30\r\n\t\t},\r\n\t\t{\r\n\t\t\t"MetaRow": "Credits",\r\n\t\t\t"Count": 1250\r\n\t\t}\r\n\t],\r\n\t"Talents": [ { "RowName": "A", "Rank": 1 } ]\r\n}'
+    check(C.with(a, "Credits", 77) == a:gsub("1250", "77"), "more than the number changed")
+    local b = C.with(a, "Biomass", 5); local L = C.parse(b); check(#L == 3 and C.count(L, "Biomass") == 5 and C.count(L, "Credits") == 1250 and b:gsub(', { "MetaRow": "Biomass", "Count": 5 }', "") == a, "new currency")
+    check(C.with('{"MetaResources":[],"A":1}', "Credits", 1) == '{"MetaResources":[ { "MetaRow": "Credits", "Count": 1 } ],"A":1}', "empty list")
+    for _, bad in ipairs({ "", "[]", '{"A":1}', '{"MetaResources":null}', '{"MetaResources":[{"MetaRow":"Credits","Count":1,"X":2}]}', '{"MetaResources":[{"MetaRow":"Credits","Count":1},]}',
+        '{"MetaResources":[{"MetaRow":"Credits","Count":1.5}]}', '{"MetaResources":[],"MetaResources":[]}', "\255\254{", '{"MetaResources":[' }) do check(C.with(bad, "Credits", 1) == nil, "accepted: " .. bad) end
+    -- in the menu: found through the installer's path, two clicks, undo, the game writing over it
+    local dir = HERE .. "/out/save"; os.execute('rm -rf "' .. dir .. '"; mkdir -p "' .. dir .. '/Icarus/Saved/PlayerData/7656"')
+    local p = dir .. "/Icarus/Saved/PlayerData/7656/Profile.json"
+    local function get() return C.slurp(p) end
+    menu("Bonuses"); check(E.shown():find("Profile.json not found"), "no note without a file"); close()
+    C.put(p, a); C.put(HERE .. "/out/run/IcarusTrainer/profile_path.txt", p .. "\r\n")
+    local env = os.getenv; os.getenv = function(k) return k == "LOCALAPPDATA" and dir or env(k) end; C.sep, C.at = "/", nil
+    menu("Bonuses"); E.tick(5); check(E.shown():find("You have 1250 Ren"), "amount not shown: " .. tostring(C.why))
+    E.clickText("^Add 1000 Ren$", 0); E.tick(3); check(get() == a, "changed with one click")
+    E.clickText("^Sure%?$", 0); E.tick(3); check(get() == a:gsub("1250", "2250"), "not added"); check(E.shown():find("You have 2250 Ren"), "new amount not shown")
+    check(C.slurp(dir .. "/Icarus/Saved/IcarusTrainer_7656_last.json") == a and C.slurp(dir .. "/Icarus/Saved/IcarusTrainer_7656_" .. os.date("%Y-%m-%d") .. ".json") == a, "backups")
+    E.tick(150); check(E.logHas("Credits in the file after 6 s: 2250, written 2250"), "check after 6 s")
+    E.clickText("^Undo: Ren back to 1250$", 0); E.tick(3); check(get() == a, "undo")
+    C.put(p, a); E.tick(150); S.curSel, S.curAdd = 5, 100; E.tick(3); E.clickText("^Add 100 Uranium Rods$", 0); E.tick(3); E.clickText("^Sure%?$", 0); E.tick(3)
+    check(C.count(C.parse(get()), "Exotic_Uranium") == 100, "uranium"); C.put(p, a); E.tick(150); check(E.logHas("The game changed this currency again, now 0"), "game wrote over it")
+    C.put(p, (a:gsub("1250", "999990"))); S.curSel, S.curAdd = 1, 1000; C.add(1000); check(C.count(C.parse(get()), "Credits") == 1000000, "limit")
+    close(); os.getenv = env; os.remove(HERE .. "/out/run/IcarusTrainer/profile_path.txt"); C.path, C.at, C.undo, C.check, C.sep = nil, nil, nil, nil, nil; S.curSel = 1
+end
+
 -- the overlay goes away while a menu of the game is open ------------------------
 do
     local S = T.S
