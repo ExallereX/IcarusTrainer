@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.5.2"
+local VERSION = "0.6.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,6 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
+    mineOn = false, mineRange = 4.5, mineOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
@@ -101,6 +102,7 @@ local BINDABLE = {
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
     { id = "noOver",      name = "No overweight slowdown", kind = "bool" },
     { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
+    { id = "mineOn",      name = "Ore miner",           kind = "bool" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
 -- ores by the words in the game's own row names; anything else is "Other"
@@ -986,7 +988,7 @@ function ESP.READ.voxel(a, e)
         if rn and not ESP.oreNames[rn] then ESP.oreNames[rn] = true; log("ore row: %s -> %s", rn, m.ore.label) end
         ESP.mem[e.key] = m
     end
-    e.kind, e.name, e.ore = m.kind, m.name, m.ore
+    e.kind, e.name, e.ore, e.rock = m.kind, m.name, m.ore, a      -- rock: for the ore miner, checked before every use
     return e
 end
 function ESP.READ.deposit(a, e, cn)
@@ -1053,7 +1055,7 @@ ESP.SRC = {
     { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn", "aimOn" }, comp = true },
     { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn", "aimOn" }, range = "liveRange" },
     { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
-    { cls = "VoxelResource",         every = 8,  read = "voxel",  on = { "espOre", "espExotic" }, range = "oreRange" },
+    { cls = "VoxelResource",         every = 8,  read = "voxel",  on = { "espOre", "espExotic", "mineOn" }, range = "oreRange" },
     { cls = "ResourceDeposit",       every = 15, read = "deposit",on = { "espDeep", "espExotic" }, range = "deepRange" },
     { cls = "BP_MetaDeposit_Uranium_C", every = 20, read = "fixed", kind = "exotic", name = "Uranium exotics", on = { "espExotic" }, range = "deepRange" },
     { cls = "BP_Exotic_Plant_C",     every = 20, read = "fixed", kind = "exotic", name = "Exotic plant", on = { "espExotic" }, range = "deepRange" },
@@ -1069,7 +1071,7 @@ ESP.SRC = {
     { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
 }
 function ESP.wanted(src)
-    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn") then return true end end
+    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn" or k == "mineOn") then return true end end
     return false
 end
 function ESP.restart()                                          -- a setting changed: search again soon
@@ -1937,6 +1939,127 @@ function PM.boostTick(pc, pawn, now)
     end
     B.any = any
     PM.shared("bs_any", any and 1 or 0)
+end
+-- Ore miner: the game's own request Cheat_MineVoxels(position, radius) on the network proxy, sent for the
+-- nearest rock of a switched-on type. It does not care about walls or ground. The unit of the radius is not
+-- known, so it starts at 1 and grows only while nothing happens; if 1 or 5 work and the game's sphere is
+-- 100 times as big, the unit is metres and it stays small. Otherwise 50 "m" would empty the whole cave.
+PM.MINE_CM, PM.MINE_M = { 1, 5, 50, 150, 300, 450 }, { 1, 2, 4 }
+function PM.mineState(a)                                         -- gone / mined, number of mined spheres, radius of the last one
+    if not valid(a) or UI.dying(a) or ESP.hidden(a) then return true end
+    local done, n, r = false, nil, nil
+    pcall(function() done = UI.yes(a.VoxelState.bIsFullyMined) end)
+    pcall(function()
+        local arr = a.VoxelState.MinedSpheres
+        n = #arr
+        if n > 0 then r = tonumber(unwrap(arr[n]).Radius) end
+    end)
+    return done, n, r
+end
+function PM.mineWeight(me)
+    local inv = UI.sub(me, "BackpackInventory")
+    return inv and tonumber(inv.CurrentWeight) or 0
+end
+function PM.minePick(me, now, MN)
+    local x, y, z = actorLoc(me)
+    if not x then return nil end
+    local best, bd, near
+    for _, s in ipairs(ESP.SRC) do if s.read == "voxel" then
+        for _, e in ipairs(s.out or {}) do
+            local on = e.kind == ESP.K.exotic and S.espExotic or e.kind ~= ESP.K.exotic and e.ore and S["ore_" .. e.ore.id]
+            if on and e.rock then
+                local d = vlen(e.x - x, e.y - y, e.z - z)
+                if (MN.skip[e.key .. ":" .. math.floor(e.x)] or 0) <= now and (not bd or d < bd) then best, bd = e, d end
+            end
+        end
+    end end
+    MN.near = best and string.format("%s %.1f m", best.name, bd / 100) or nil
+    if not best or bd > S.mineRange * 100 then return nil end
+    local gone, n = PM.mineState(best.rock)
+    local rx, ry = nil, nil
+    if not gone then rx, ry = actorLoc(best.rock) end
+    if gone or not rx or vlen(rx - best.x, ry - best.y, 0) > 50 then      -- mined, or the address is another rock by now
+        MN.skip[best.key .. ":" .. math.floor(best.x)] = now + 10
+        return nil
+    end
+    return { e = best, key = best.key .. ":" .. math.floor(best.x), n0 = n, step = MN.step or 1, w = PM.mineWeight(me) }
+end
+function PM.mineSend(pc, J, now, MN)
+    local px = UI.sub(pc, "BP_NetworkProxyComponent")
+    if not px then MN.next = now + 2; MN.job = nil; return end
+    local L = MN.unit == "m" and PM.MINE_M or PM.MINE_CM
+    J.r = L[math.min(J.step, #L)]
+    local ok, err = pcall(function() px:Cheat_MineVoxels({ X = J.e.x, Y = J.e.y, Z = J.e.z }, J.r) end)
+    MN.first = MN.first or now
+    MN.sent, J.at = now, now + (MN.auth and 0.7 or 1.5)
+    if not ok then
+        log("ore miner: request failed: %s", tostring(err))
+        S.mineOn, MN.job = false, nil
+        saveSoon(); toast("Ore miner: the game does not know the request, switched off")
+    end
+end
+function PM.mineTick(pc, me, now)
+    if not S.mineOn then PM.MN = nil; return end
+    local MN = PM.MN
+    if not MN then MN = { skip = {}, next = 0, fail = 0, count = 0 }; PM.MN = MN; ESP.restart() end
+    if now < MN.next then return end
+    MN.next = now + 0.2
+    MN.auth = hasAuth(me)
+    if not MN.auth and MN.first and not S.mineOk and now - MN.first > 15 then
+        S.mineOk, S.mineKick = true, false
+        saveSoon(); log("ore miner as client: still connected 15 s after the first request")
+    end
+    local J = MN.job
+    if not J then
+        J = PM.minePick(me, now, MN)
+        if J then MN.job = J; PM.mineSend(pc, J, now, MN) end
+        return
+    end
+    if now < J.at then return end
+    local gone, n, r = PM.mineState(J.e.rock)
+    local moved = n and n > (J.n0 or 0)
+    if moved and not MN.unit then
+        MN.unit = r and r / J.r > 20 and "m" or "cm"
+        log("ore miner: asked for radius %d, the game made a sphere of %s cm -> unit %s", J.r, tostring(r), MN.unit)
+        if MN.unit == "m" then J.step = 1 end
+    end
+    local L = MN.unit == "m" and PM.MINE_M or PM.MINE_CM
+    if gone then
+        MN.count, MN.fail, MN.step = MN.count + 1, 0, J.step
+        MN.skip[J.key], MN.job = now + 60, nil
+        log("ore miner: %s mined, radius %d, backpack %d -> %d g", J.e.name, J.r, J.w, PM.mineWeight(me))
+        return
+    end
+    if moved then MN.step = math.max(MN.step or 1, J.step); J.moved, J.n0 = true, n end
+    -- a bigger radius only when the state of the rock can be read: otherwise nobody knows whether it already works
+    if J.step < #L and (n ~= nil or J.step < 2) then
+        J.step = J.step + 1
+        PM.mineSend(pc, J, now, MN)
+        return
+    end
+    log("ore miner: %s not finished (%s), last radius %d, mined spheres %s", J.e.name, J.moved and "part of it is mined" or "no reaction", J.r, tostring(n))
+    MN.skip[J.key], MN.job = now + 60, nil
+    if not J.moved then
+        MN.fail = MN.fail + 1
+        if MN.fail >= 3 then S.mineOn = false; saveSoon(); toast("Ore miner: the game does not react, switched off") end
+    end
+end
+-- world change right after the first requests as a client = most likely thrown out. No game call in here.
+function PM.mineLeave(now)
+    local MN = PM.MN
+    PM.MN = nil
+    if not MN or MN.auth or S.mineOk or not MN.sent or now - MN.sent > 10 then return end
+    S.mineOn, S.mineKick = false, true
+    saveSoon()
+    log("ore miner as client: world change %.1f s after a request, probably kicked -> switched off", now - MN.sent)
+end
+function PM.mineText()
+    local MN = PM.MN
+    if S.mineKick and not S.mineOn then return "Off: the server closed the connection right after a request." end
+    if not S.mineOn then return "Mines the types switched on in ORE TYPES, also through walls and ground." end
+    if not MN then return "Starting..." end
+    if MN.job then return "Mining " .. MN.job.e.name .. "... Done: " .. MN.count end
+    return (MN.near and "Nearest: " .. MN.near .. " (to its centre). " or "No ore of these types found. ") .. "Done: " .. MN.count
 end
 function PM.boostText()
     if not PM.bsAuth then return "Host / solo only: a server kicks clients for this." end
@@ -3037,7 +3160,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { mineOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -3425,6 +3548,11 @@ local function cardsFor(id)
                 { t = "text", text = function() return string.format("%d things shown. Red creature = it is after you.", ESP.count) end },
             } },
             { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
+            { title = "ORE MINER", items = {
+                { t = "toggle", k = "mineOn", label = "Mine ores near you" },
+                { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
+                { t = "text", text = PM.mineText },
+            } },
             { title = "RANGE", items = {
                 { t = "slider", k = "liveRange", label = "Creatures / tames", min = 20, max = 500, step = 10, fmt = "%d m" },
                 { t = "slider", k = "oreRange", label = "Ores", min = 50, max = 3000, step = 50, fmt = "%d m" },
@@ -4457,6 +4585,7 @@ end
 function UI.onMapChange(why)
     log("world change (%s): old references dropped, trainer paused", tostring(why or "?"))
     UI.mapLoadAt, UI.mapArm, UI.leaving = os.clock(), true, nil
+    PM.mineLeave(os.clock())
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -4610,6 +4739,7 @@ local function gameTick()
     UI.timed("interact", PM.interact, me)
     if PM.otAt and now - PM.otAt < 2 and not M.auth then PM.pullCheck(now, PM.over, "pullOwn", "overweight as client") end
     UI.timed("boost", PM.boostTick, pc, me, now)
+    UI.timed("miner", PM.mineTick, pc, me, now)
     VIS.fcam = FC.cam
     UI.timed("world", VIS.tick, pc, me, now, M.auth)
     UI.timed("gameSpeed", PM.worldTick, pc, now, M.auth)

@@ -560,6 +560,33 @@ do
     E.held.ThumbMouseButton = nil; S.aimOn, S.aimPart, S.aimSmooth, S.aimLead = false, 1, 80, true; E.byClass.IcarusNPCCharacter, E.byClass.IcarusPawn = all, nil; E.tick(200)
 end
 
+-- ore miner -----------------------------------------------------------------------
+do
+    local S, me = T.S, E.me.loc
+    local function reset(auth, x) E.AUTH = auth; S.mineOn = false; E.tick(5); E.mineAsk = {}; E.me.loc = E.vec(x or 3800, 1000, 0)
+        for _, v in ipairs({ E.iron, E.gold, E.stone }) do v.VoxelState.bIsFullyMined, v.VoxelState.MinedSpheres = 0, {} end; S.mineOn = true end
+    local asked = function() return table.concat(E.mineAsk, " ") end
+    S.esp, S.cardOn, S.aimOn = false, false, false                    -- works without the ESP
+    -- radius in cm, a rock needs 150
+    E.mine = function(v, r) if r >= 50 then v.VoxelState.MinedSpheres[#v.VoxelState.MinedSpheres + 1] = { Radius = r } end; if r >= 150 then v.VoxelState.bIsFullyMined = 1 end end
+    reset(true); E.tick(400); check(asked() == "1 5 50 150", "ladder in cm: " .. asked()); check(E.logHas("unit cm") and E.logHas("ore miner: Iron mined, radius 150"), "miner log")
+    -- radius in metres: must never go above 4
+    E.mine = function(v, r) v.VoxelState.MinedSpheres[#v.VoxelState.MinedSpheres + 1] = { Radius = r * 100 }; if r >= 4 then v.VoxelState.bIsFullyMined = 1 end end
+    reset(true); E.tick(400); check(asked() == "1 2 4", "ladder in metres: " .. asked())
+    -- out of range, type switched off, already mined
+    reset(true, 3500); E.tick(400); check(asked() == "", "too far away: " .. asked())
+    S.ore_iron = false; reset(true); E.tick(400); check(asked() == "", "type is off: " .. asked()); S.ore_iron = true
+    reset(true); E.iron.VoxelState.bIsFullyMined = 1; E.tick(400); check(asked() == "", "mined rock asked again")
+    -- state not readable: never above 5
+    E.mine = nil; reset(true); E.iron.VoxelState.MinedSpheres = nil; E.tick(400); check(asked() == "1 5", "blind: " .. asked())
+    -- no reaction: full ladder once, then a pause for this rock
+    reset(true); E.tick(400); check(asked() == "1 5 50 150 300 450", "no reaction: " .. asked()); check(S.mineOn, "off after one rock")
+    -- as a client: works, and counts as safe after 15 s
+    E.mine = function(v, r) v.VoxelState.bIsFullyMined = 1 end
+    S.mineOk = false; reset(false); E.tick(100); check(asked() == "1", "client: " .. asked()); check(not S.mineOk, "safe too early"); E.tick(300); check(S.mineOk, "client not marked as safe")
+    S.mineOn, S.mineOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined = 0; E.tick(200)
+end
+
 -- the overlay goes away while a menu of the game is open ------------------------
 do
     local S = T.S

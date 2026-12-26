@@ -248,7 +248,7 @@ function E.setup()
     -- ores
     local function voxel(rn, x, y, z, f)
         f = f or {}
-        f.VoxelSetupRow, f.VoxelState = row(rn), { bIsFullyMined = f.mined and 1 or 0 }
+        f.VoxelSetupRow, f.VoxelState = row(rn), { bIsFullyMined = f.mined and 1 or 0, MinedSpheres = {} }
         return actor("BP_VoxelRock_C", x, y, z, f)
     end
     E.voxel = voxel
@@ -319,7 +319,11 @@ function E.setup()
     pc.SetControlRotation = function(self, r) assert(r.Pitch and r.Yaw and r.Roll == 0); E.ctrl = r; self.turns = (self.turns or 0) + 1 end
     E.axis = {}
     pc.GetInputAnalogKeyState = function(self, key) return E.axis[key.KeyName:ToString()] or 0 end
-    E.proxy = U({ Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
+    E.mineAsk = {}
+    E.proxy = U({ Cheat_MineVoxels = function(self, l, r)
+        assert(math.type(r) == "integer"); E.mineAsk[#E.mineAsk + 1] = r
+        if E.mine then for _, v in ipairs({ E.iron, E.gold, E.stone }) do if math.abs(v.loc.X - l.X) + math.abs(v.loc.Y - l.Y) < 1 then E.mine(v, r) end end end
+    end, Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
 

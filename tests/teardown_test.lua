@@ -113,4 +113,14 @@ E.moa.HasAuthority = E.me.HasAuthority; E.pc.Pawn = E.moa; E.tick(60); check(E.l
 E.freeWorld(); E.hooks.loadmap(); E.withWorm = true; E.setup(); E.t = E.t + 12; E.tick(500)
 untouched("world change while riding")
 
+-- ore miner as a client: thrown out right after a request -> off, and it stays off
+for _, known in ipairs({ false, true }) do
+    start()
+    local S = ICT_TEST.S
+    E.AUTH = false; E.me.loc = E.vec(3800, 1000, 0); S.mineOk, S.mineOn = known, true
+    E.tick(60); check(#E.mineAsk > 0, "miner did not ask")
+    E.freeWorld(); E.hooks.loadmap(); untouched("world change while mining")
+    check(S.mineOn == known and S.mineKick == not known, "after a kick: on " .. tostring(S.mineOn) .. ", known " .. tostring(known))
+end
+
 io.write(string.format("ALL %d TEARDOWN CHECKS PASSED\n", passed))

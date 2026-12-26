@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.6.0** ore miner (tab Visuals, off by default, can have a key): mines rocks of the types switched on in ORE TYPES within 4.5 m, also behind walls and in the ground, with the game's own request `Cheat_MineVoxels`. Host, solo and client. If the server closes the connection within 10 s of a request, it switches itself off. Not run in the game yet.
 - **0.5.2** attacks are shown in the world: a ring on the ground that closes in until the hit and a large countdown, red when the creature is after you, else orange. Attacks from beside or behind you appear at the screen edge (before, a creature off the screen was not read at all, and on the screen there were only a few letters at the end of its name). Switch in Combat. Not run in the game yet.
 - **0.5.1** cave worms, land sharks and sand worms get everything other creatures have: label, level, health, bones, box, card, head circle, attack timer and aim assist. The game builds them on a different class (`IcarusPawn`) that was never searched. Mounts and tames are never aimed at any more, also for clients. Settings: every profile has its own Save button. Not run in the game yet.
 - **0.5.0** ESP, waypoints and panels are hidden while a menu of the game is open (switch in ESP Style). The FOV slider works in the freecam. Menu texts no longer run out of their boxes: long lines wrap, long labels get smaller (measured with the game's font). Not run in the game yet.
