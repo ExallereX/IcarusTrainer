@@ -819,6 +819,10 @@ do
     check(E.logHas("bullet not found"), "bullet found although there is none")
     w.loc = E.vec(3000, 0, 0); S.aimLead = false; T.UI.AIM.shots = 0; E.tick(60); shot(150000, E.me); E.tick(40)
     check(E.logHas("at the body, lead OFF, sights no, spread hip 3/2 aim 0.5/0.25; bullet passes 20 cm beside and 10 cm below the point; health"), "way of the bullet not in the log"); S.aimLead = true
+    -- the target is gone after the shot (killed, corpse): the aim goes on with the next one (log of 26 Dec, 22:10)
+    w.loc = E.vec(3000, 0, 0); T.UI.AIM.shots = 0; E.tick(60); fc.LastFireTime = fc.LastFireTime + 1; E.tick(3); check(T.UI.AIM.proof, "shot not noted")
+    local iv = rawget(w, "IsValid"); w.IsValid = function() return false end; E.byClass.IcarusNPCCharacter = {}; E.tick(200); check(not E.logHas("ERROR in aim"), "error when the target is gone"); check(E.logHas("aim shot: .*health 60 %-> gone"), "target gone is not in the log"); check(not T.UI.AIM.proof, "shot stays open")
+    w.IsValid = iv; E.byClass.IcarusNPCCharacter = { w }; w.loc = E.vec(3000, 900, 0); E.tick(300); check(near(E.ctrl.Yaw, math.deg(math.atan(900, 3000)), 1), "aim is dead after a kill: " .. E.ctrl.Yaw)
     menu("Combat"); S.aimLead = false; E.tick(5); check(E.shown():find("Lead is OFF"), "no warning"); S.aimLead = true; close()
     E.held.ThumbMouseButton = nil; w.vel, w.loc = nil, old; E.byClass.IcarusNPCCharacter = all; E.AUTH = auth; E.me.PlayerState.Ping = nil; E.inHand = nil
     S.aimOn, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange = false, oldP, 80, 12, 80; E.tick(60)

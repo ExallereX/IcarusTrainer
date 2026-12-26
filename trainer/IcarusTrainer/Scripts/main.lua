@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.14.0"
+local VERSION = "0.14.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -3147,6 +3147,7 @@ function UI.AIM.health(key)
         pcall(function() h = tonumber(UI.sub(e.actor, "ActorState").Health) end)
         return h
     end end
+    return nil                                                   -- not "nothing": tostring() needs a value
 end
 function UI.AIM.fired(now)                                       -- for the log: the first 40 aimed shots and what they did
     local A = UI.AIM
@@ -3226,8 +3227,10 @@ function UI.AIM.tick(pc, pawn, now)
     local dt = clamp(now - (A.last or now), 0, 0.1)
     A.last = now
     if A.proof and now >= A.proof.at then
-        log("aim shot: %s; %s; health %s -> %s", A.proof.txt, A.miss(A.proof.ray, A.proof.p), tostring(A.proof.hp), tostring(A.health(A.proof.key)))
-        A.proof = nil
+        local p = A.proof
+        A.proof = nil                                            -- first: a mistake in the log line must not stop the aim
+        local hp = A.health(p.key)
+        log("aim shot: %s; %s; health %s -> %s", p.txt, A.miss(p.ray, p.p), tostring(p.hp), hp and tostring(hp) or "gone")
     end
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
     if UI.yes(pc.bShowMouseCursor) then A.key = nil; return end   -- inventory, map
