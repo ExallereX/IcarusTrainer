@@ -246,6 +246,7 @@ function E.setup()
     E.tameW = U({ OwnerNPC = E.bear, TamedState = 0, TamingProgress = 0.25 }, "IcarusTamingComponent")
 
     -- ores
+    function E.weakTo(o) return { weak = true, Get = function() return o end } end
     local function voxel(rn, x, y, z, f)
         f = f or {}
         f.VoxelSetupRow, f.VoxelState = row(rn), { bIsFullyMined = f.mined and 1 or 0, MinedSpheres = {} }
@@ -253,7 +254,7 @@ function E.setup()
         -- the ore mesh: a ball of 100 cm around the rock
         f.GeneratedMeshComponent = U({ K2_LineTraceComponent = function(self, ...)
             assert(select("#", ...) == 9, "K2_LineTraceComponent: 9 parameters")
-            local a, b, cx, _, _, hl, hn = ...
+            local a, b, cx, _, _, hl, hn, _, out = ...
             assert(cx == true and type(a.X) == "number")
             if v.solid == false then return false end
             local dx, dy, dz = b.X - a.X, b.Y - a.Y, b.Z - a.Z; local L = math.sqrt(dx * dx + dy * dy + dz * dz); dx, dy, dz = dx / L, dy / L, dz / L
@@ -263,6 +264,7 @@ function E.setup()
             local t = -B - math.sqrt(D); if t < 0 or t > L then return false end
             hl.X, hl.Y, hl.Z = a.X + dx * t, a.Y + dy * t, a.Z + dz * t
             hn.X, hn.Y, hn.Z = (hl.X - v.loc.X) / 100, (hl.Y - v.loc.Y) / 100, (hl.Z - v.loc.Z) / 100
+            out.Component, out.PhysMaterial = E.weakTo(f.GeneratedMeshComponent), E.weakTo(nil)
             return true
         end }, "ProceduralMeshComponent")
         v = actor("BP_VoxelRock_C", x, y, z, f)
@@ -340,7 +342,8 @@ function E.setup()
     E.mineAsk = {}
     me.QuickbarInventory = U({ CurrentWeight = 0 }, "Inventory")
     E.pickHit = U({ ToolDamage = { Mining_Radius = 60, Mining_Efficiency = 1.0, Melee_Damage = 20 }, InvokeHit = function(self, h)
-        assert(h.bBlockingHit and h.Actor and h.Component and h.Component.rock == h.Actor and h.ImpactPoint.X and h.ImpactNormal.Z, "hit incomplete")
+        assert(rawget(h.Component, "weak") and rawget(h.PhysMaterial, "weak"), "Value must be UObject, FWeakObjectPtr, or nil")     -- like UE4SS 4.0.0 with a mesh
+        assert(h.bBlockingHit and h.Actor and h.Component:Get().rock == h.Actor and h.ImpactPoint.X and h.ImpactNormal.Z, "hit incomplete")
         E.mineAsk[#E.mineAsk + 1] = { t = E.t, rock = h.Actor, p = h.ImpactPoint }
         if E.mine then E.mine(h.Actor, #E.mineAsk) end
     end }, "BP_ActionableBehaviour_Generic_Melee_C")

@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.6.1"
+local VERSION = "0.6.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -2000,12 +2000,12 @@ function PM.minePoint(me, e, MN)
         if d > 1 then
             local k = (d + 300) / d                              -- a bit through the point: the surface may be behind it
             local from, to = { X = x, Y = y, Z = z }, { X = x + (tx - x) * k, Y = y + (ty - y) * k, Z = z + (tz - z) * k }
-            local hl, hn, hit = {}, {}, false
-            local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, true, false, false, hl, hn, {}, {}) end)
+            local hl, hn, out, hit = {}, {}, {}, false
+            local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, true, false, false, hl, hn, {}, out) end)
             if not ok then logOnce("mtrace", "ore miner: trace failed: %s", tostring(err)); return nil end
             if UI.yes(hit) and hl.X then
                 local hd = vlen(hl.X - x, hl.Y - y, hl.Z - z)
-                if hd <= S.mineRange * 100 and (not bd or hd < bd) then best, bd = { mesh = mesh, from = from, to = to, p = hl, n = hn, d = hd }, hd end
+                if hd <= S.mineRange * 100 and (not bd or hd < bd) then best, bd = { out = out, from = from, to = to, p = hl, n = hn, d = hd }, hd end
             end
         end
     end
@@ -2074,13 +2074,23 @@ function PM.mineTick(pc, me, now)
     local P = PM.minePoint(me, e, MN)
     if not P then MN.skip[key] = now + ((e.mineMiss or 0) > 0 and 3 or 0.1); e.mineMiss = 1 - (e.mineMiss or 0); return end
     local w = PM.mineWeight(me)
+    -- UE4SS 4.0.0 writes actors into a weak pointer, but no plain object such as a mesh (its own type check fails,
+    -- log 26 Dec). It does take a weak pointer it made itself: the one in the result of the trace.
+    local h = P.out.Component ~= nil and P.out or unwrap(P.out[1]) or P.out
+    local comp, phys = nil, nil
+    pcall(function() comp, phys = h.Component, h.PhysMaterial end)
+    local okC, cm = pcall(function() return comp:Get() end)
+    if not (okC and valid(cm)) then
+        log("ore miner: the trace gave no mesh back (%s)", tostring(okC and type(comp) or cm))
+        PM.mineOff("the hit could not be built (see the log)"); return
+    end
     local ok, err = pcall(function()
         tool:InvokeHit({ Time = P.d / math.max(vlen(P.to.X - P.from.X, P.to.Y - P.from.Y, P.to.Z - P.from.Z), 1), Distance = P.d,
             Location = { X = P.p.X, Y = P.p.Y, Z = P.p.Z }, ImpactPoint = { X = P.p.X, Y = P.p.Y, Z = P.p.Z },
             Normal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 }, ImpactNormal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 },
-            TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = e.rock, Component = P.mesh })
+            TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = e.rock, Component = comp, PhysMaterial = phys })
     end)
-    if not ok then log("ore miner: hit failed: %s", tostring(err)); PM.mineOff("the hit could not be sent (see the log)"); return end
+    if not ok then log("ore miner: hit failed: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); PM.mineOff("the hit could not be sent (see the log)"); return end
     MN.hits, MN.first, MN.sent = MN.hits + 1, MN.first or now, now
     MN.job = { e = e, key = key, n = n, w = w, d = P.d, min = now + 1, at = now + (MN.auth and 1.2 or 2) }
 end
