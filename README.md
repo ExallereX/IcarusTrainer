@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.9.2** unlimited ammo is host / solo only: tried as a client, the host keeps counting and shots beyond its count do no damage, so the client switch is gone.
 - **0.9.1** ore miner: also starts on ores nobody has hit yet (they use another mesh until the first hit), no more pauses of about 4 seconds when ores without a reachable surface are close by, shorter wait when the server is slow. Cave worms in the ground are marked and not aimed at. Not run in the game yet.
 - **0.9.0** new tab Weapons (host / solo): unlimited ammo, bullet speed x1 - 5, bullet damage x1 - 20, shots through walls that end in the head of the creature nearest to the crosshair. As a client only a test switch for the ammo. Bow and shot path moved here from Combat. Not run in the game yet.
 - **0.8.0** currencies (works: user, 26 Dec) in the trainer's own menu (Bonuses > ORBITAL EXCHANGE): add 100 - 100,000 of a currency, undo, backup next to the save. The game can stay open, also for the installer's menu 9. Not run in the game yet.

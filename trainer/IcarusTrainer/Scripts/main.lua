@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.9.1"
+local VERSION = "0.9.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,7 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
-    ammoOn = false, ammoClient = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
+    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
@@ -3331,7 +3331,8 @@ local toggleMenu, switchTab
 -- Weapons: unlimited ammo, faster and stronger shots, shots through walls (UI.GUN).
 -- Every firearm part of the held weapon has its own copy of the weapon data (FirearmData). Only plain fields of
 -- that copy are changed: bUnlimitedAmmo, LaunchForce, DamageMultiplier. The host counts ammo, spawns the
--- projectile and calculates the damage, so all of it is for host / solo; ammo has a test switch for clients.
+-- projectile and calculates the damage, so all of it is for host / solo. Tried as a client with the ammo (user and log, 26 Dec):
+-- your side shows a full magazine, the host still counts down, and after that the shots do no damage.
 ------------------------------------------------------------------------------
 UI.GUN = { next = 0, SLOW = 10000 }
 function UI.GUN.parts(me)
@@ -3377,7 +3378,7 @@ end
 function UI.GUN.tick(me, now)
     local U = UI.GUN
     local auth = hasAuth(me)
-    local ammo = S.ammoOn and (auth or S.ammoClient)
+    local ammo = S.ammoOn and auth
     local boost = auth and (S.gunSpeed > 1 or S.gunDmg > 1 or S.wallShot)
     U.auth = auth
     if not ammo and not boost then if U.A then U.restore(me) end U.why = nil; return end
@@ -3513,7 +3514,7 @@ end
 function UI.GUN.text()
     local U = UI.GUN
     if not (S.ammoOn or S.gunSpeed > 1 or S.gunDmg > 1 or S.wallShot) then return "Everything is off." end
-    if U.auth == false then return S.ammoOn and S.ammoClient and "Client: only the ammo test is active." or "Client: the host decides about ammo, speed and damage." end
+    if U.auth == false then return "Client: the host decides about ammo, speed and damage." end
     if U.why then return U.why end
     local t = U.A and U.A.n and "Magazine: " .. U.A.n .. ". " or ""
     if S.wallShot then t = t .. (U.unknown and "Fire this weapon once to measure it." or U.T and "Target: " .. U.T.name or "No creature near the crosshair.") end
@@ -4135,8 +4136,7 @@ local function cardsFor(id)
     elseif id == "weapon" then
         return {
             { title = "AMMO AND BULLETS (HOST / SOLO)", items = {
-                { t = "toggle", k = "ammoOn", label = "Unlimited ammo" },
-                { t = "toggle", k = "ammoClient", label = "Try ammo as a client too (test)" },
+                { t = "toggle", k = "ammoOn", label = "Unlimited ammo", host = true },
                 { t = "slider", k = "gunSpeed", label = "Bullet / arrow speed", min = 1, max = 5, step = 0.5, fmt = "x%.1f", host = true },
                 { t = "slider", k = "gunDmg", label = "Bullet / arrow damage", min = 1, max = 20, step = 1, fmt = "x%d", host = true },
                 { t = "text", text = UI.GUN.text },

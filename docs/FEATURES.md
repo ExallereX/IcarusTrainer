@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.9.1)
+# IcarusTrainer - features (0.9.2)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -14,7 +14,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Visuals | Ore miner: `mineOn` (off), `mineRange` (4.5 m, to the surface of the ore); pickaxe in the hand, `mineRate` hits per second (1) | all; works as a client | `ore miner:` |
-| Weapons | Unlimited ammo `ammoOn` (`ammoClient` = test as a client), `gunSpeed`, `gunDmg`, `wallShot` | host / solo | `weapon:`, `ammo:`, `wall shot:` |
+| Weapons | Unlimited ammo `ammoOn`, `gunSpeed`, `gunDmg`, `wallShot` | host / solo | `weapon:`, `ammo:`, `wall shot:` |
 | Bonuses | Orbital exchange: add Ren, Exotics, Stabilized Exotics, Legendary Biomass, Uranium Rods to your own Profile.json (max 1,000,000), two clicks, undo | all, own save | `currencies:` |
 | Combat | Attack timer: `atkTimer` (time in the name), `atkRing` (closing ring + countdown, screen edge when it is beside or behind you), 6 nearest creatures | all | `attack: montage`, `attack shown:` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |

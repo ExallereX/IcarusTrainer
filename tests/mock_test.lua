@@ -632,9 +632,9 @@ do
     S.ammoOn, S.gunSpeed, S.gunDmg = false, 1, 1; E.tick(5); check(not fd.bUnlimitedAmmo and not ad.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "not given back")
     -- as a client: nothing, only the ammo test switch
     E.AUTH = false; S.ammoOn, S.gunSpeed, S.gunDmg, S.wallShot = true, 3, 5, true; E.tick(10); check(not fd.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "changed as a client")
-    S.ammoClient = true; E.tick(10); check(fd.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "client test"); local fills = A.fills
-    shoot(); E.tick(20); check(A.fills == fills and E.logHas("magazine 5 %-> 4 although unlimited"), "a client must not refill")
-    S.ammoOn, S.ammoClient, S.gunSpeed, S.gunDmg, S.wallShot = false, false, 1, 1, false; E.tick(10); check(not fd.bUnlimitedAmmo, "client: not given back")
+    -- becomes a client with the switch still on: the own values come back
+    E.AUTH = true; S.wallShot = false; E.tick(10); check(fd.bUnlimitedAmmo and fd.LaunchForce == 1800, "host again"); E.AUTH = false; E.tick(10); check(not fd.bUnlimitedAmmo and not ad.bUnlimitedAmmo and fd.LaunchForce == 600, "client keeps the host's values")
+    S.ammoOn, S.gunSpeed, S.gunDmg, S.wallShot = false, 1, 1, false; E.tick(10)
     -- through walls
     E.AUTH = true; A.LocalCurrentAmmo = 5; E.wall = 1000; S.wallShot, S.aimCone, S.aimRange = true, 40, 100; E.tick(60)
     local all = E.byClass.IcarusNPCCharacter; E.byClass.IcarusNPCCharacter = { E.wolf }; E.tick(100)
