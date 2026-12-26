@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.15.0)
+# IcarusTrainer - features (0.16.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -13,11 +13,11 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Draw the bow faster (`drawSpeed`), own side | all; accepted by the server in the log of 25 Dec | `bow draw:` |
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
-| Visuals | Ore miner: `mineOn` (off), `mineRange` (4.5 m, to the surface of the ore); pickaxe in the hand, `mineRate` hits per second (1) | all; works as a client | `ore miner:` |
-| Visuals | AUTO MINER: `mineOn` ores, `mineTree` trees, `mineCorpse` corpses (all off), shared `mineRange` and `mineRate` | all; trees and corpses untested | `miner:` |
+| Player | AUTO MINER: master switch `mineOn` (off, has the key), `mineOre` (on), `mineTree`, `mineCorpse` (off), shared `mineRange` (4.5 m to the surface) and `mineRate` (1 hit per second) | all; ores and trees work as a client (27 Dec), corpses not confirmed | `ore miner:`, `miner:`, `miner: parts of` |
+| Info | Minimap: `mapOn` (on), `mapTurn` (on), `mapMarks`, `mapRange` (100 m), `mapSize` (220); same kinds and ore types as the ESP, also with the ESP off; movable | all | `map` in `perf:` |
 | Weapons | `noRecoil`, `noSpread` (both off): fields of `FirearmData` set to 0, shotgun pellets keep their spread | recoil: all; spread: host / solo | `weapon: no` |
 | Weapons | Durability of the item in the hand: `repairOn`, `repairAt` (80 %), key / button Repair now | host / solo (a server ignores a client) | `durability:`, `repair:` |
-| Items | Picture grid with category buttons (field guide of the game), search (name or id), favourites `itemFav` (up to 60, not part of a profile), `itemN` (1 / 10 / 100); Page Up / Down, Enter = give | all; the first time as a client a test item goes first | `items:`, `pictures:` |
+| Item spawn | Picture grid with category buttons (field guide of the game), search (name or id), favourites `itemFav` (up to 60, not part of a profile), `itemN` (1 / 10 / 100); Page Up / Down, Enter = give | all; the first time as a client a test item goes first | `items:`, `pictures:` |
 | Weapons | Unlimited ammo `ammoOn`, `gunSpeed`, `gunDmg`, `wallShot` | host / solo | `weapon:`, `ammo:`, `wall shot:` |
 | Bonuses | Orbital exchange: add Ren, Exotics, Stabilized Exotics, Legendary Biomass, Uranium Rods to your own Profile.json (max 1,000,000), two clicks, undo | all, own save | `currencies:` |
 | Combat | Attack timer: `atkTimer` (time in the name), `atkRing` (closing ring + countdown, screen edge when it is beside or behind you), 6 nearest creatures | all | `attack: montage`, `attack shown:` |
@@ -25,8 +25,8 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default; lead, drop and ping `aimLead`, `aimExtra` 0 - 250 ms | all | `aim:`, `aim shot:` |
 | Combat | Creature movement line | all | |
 | Player | Whole game speed | host, solo: everyone; client: own side only | `whole game speed:` |
-| Info | Background strength of both panels (`infoBg`, 80) | all | |
-| Info | Stats with time left, temperature, clock, biome, creature card | all | `info:` |
+| Info | Background strength of all panels (`infoBg`, 80) | all | |
+| Info | Stats with time left, temperature, clock, biome, speed (`infoSpeed`), creature card | all | `info:` |
 | Player | Keep health / stamina / oxygen / food / water full | host, solo | `SetOxygen: ...` |
 | Player | Move speed, jump, gravity, time speed | host, solo | `walk: base ...` |
 | Player | Hold time of the interact key (`holdTime`), no wait between pick-ups (`noWait`) | all, server decides for clients | `hold: base`, `pick-up wait cleared` |

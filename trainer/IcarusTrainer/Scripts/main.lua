@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.15.0"
+local VERSION = "0.16.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -54,14 +54,15 @@ local S = {
     weakSpots = true, weakRange = 50, atkTimer = true, atkRing = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
     boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
     -- info
-    infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12, infoBg = 80,
+    infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSpeed = true, infoSize = 12, infoBg = 80,
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
+    mapOn = true, mapX = -1, mapY = -1, mapRange = 100, mapSize = 220, mapTurn = true, mapMarks = true,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
-    mineOn = false, mineTree = false, mineCorpse = false, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
+    mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
@@ -85,6 +86,7 @@ local BINDABLE = {
     { id = "espOre",      name = "Ores",                kind = "bool" },
     { id = "espItem",     name = "Items",               kind = "bool" },
     { id = "infoOn",      name = "Stats panel",         kind = "bool" },
+    { id = "mapOn",       name = "Minimap",             kind = "bool" },
     { id = "freecam",     name = "Freecam",             kind = "bool" },
     { id = "fcTeleport",  name = "Teleport to freecam", kind = "action" },
     { id = "tpCross",     name = "Teleport to crosshair", kind = "action" },
@@ -107,7 +109,8 @@ local BINDABLE = {
     { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
     { id = "ammoOn",      name = "Unlimited ammo",      kind = "bool" },
     { id = "wallShot",    name = "Shots through walls", kind = "bool" },
-    { id = "mineOn",      name = "Mine ores",           kind = "bool" },
+    { id = "mineOn",      name = "Auto miner",          kind = "bool", words = { " enabled", " disabled" } },
+    { id = "mineOre",     name = "Mine ores",           kind = "bool" },
     { id = "mineTree",    name = "Mine trees",          kind = "bool" },
     { id = "mineCorpse",  name = "Mine corpses",        kind = "bool" },
     { id = "repairOn",    name = "Keep item repaired",  kind = "bool" },
@@ -521,7 +524,14 @@ local GP = { rects = {}, texts = {}, ri = 0, ti = 0 }
 
 local function gBegin() GP.ri, GP.ti = 0, 0; G.hits, G.focusNew = {}, {} end
 
+-- G.clip = { top, bottom }: the scrolled part of a tab. Boxes are cut there, texts that do not fit are left out
 local function gRect(x, y, w, h, col, a, radius, pill)
+    local c = G.clip
+    if c then
+        local y2 = math.min(y + h, c[2])
+        y = math.max(y, c[1]); h = y2 - y
+        if h <= 0 then return end
+    end
     GP.ri = GP.ri + 1
     local e = GP.rects[GP.ri]
     if not e then
@@ -594,6 +604,8 @@ function UI.wrap(txt, size, maxW)
     end)
 end
 local function gText(txt, x, y, col, size, ax, ay, bold, maxW)
+    local c = G.clip
+    if c then local top = y - size * 1.5 * (ay or 0.5); if top < c[1] or top + size * 1.5 > c[2] then return end end
     if maxW then txt, size = UI.fit(txt, size, bold, maxW) end
     GP.ti = GP.ti + 1
     local e = GP.texts[GP.ti]
@@ -680,7 +692,11 @@ local function hideGui()
     G.shown = false
 end
 
-local function hit(x, y, w, h, fn) G.hits[#G.hits + 1] = { x = x, y = y, w = w, h = h, fn = fn } end
+local function hit(x, y, w, h, fn)
+    local c = G.clip
+    if c then local y2 = math.min(y + h, c[2]); y = math.max(y, c[1]); h = y2 - y; if h <= 0 then return end end
+    G.hits[#G.hits + 1] = { x = x, y = y, w = w, h = h, fn = fn }
+end
 
 -- remove canvases left behind by a previous load of this mod (hot reload)
 function UI.cleanRoot(root)
@@ -1132,7 +1148,10 @@ ESP.SRC = {
     { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
 }
 function ESP.wanted(src)
-    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn" or k == "wallShot" or k == "mineOn") then return true end end
+    for _, k in ipairs(src.on) do
+        if k == "mineOn" then if S.mineOn and S.mineOre then return true end
+        elseif S[k] and (S.esp or S.mapOn or k == "cardOn" or k == "aimOn" or k == "wallShot") then return true end
+    end
     return false
 end
 function ESP.restart()                                          -- a setting changed: search again soon
@@ -1142,7 +1161,7 @@ end
 function ESP.forget()                                           -- world or pawn change: no game calls in here
     for _, s in ipairs(ESP.SRC) do s.out, s.next, s.n, s.cost = nil, nil, nil, nil end
     ESP.list, ESP.count, ESP.J, ESP.tames, ESP.nextMerge, ESP.nextSearch, ESP.target = {}, 0, nil, {}, 0, 0, nil
-    ESP.npcs, ESP.atkList = {}, {}
+    ESP.npcs, ESP.atkList, ESP.map = {}, {}, {}
 end
 
 function ESP.step(pc, pawn, now)
@@ -1222,20 +1241,23 @@ end
 -- list to draw: distance and chip filters over the stored results, nearest first
 function ESP.merge(pawn)
     local mx, my, mz = actorLoc(pawn)
-    if not mx or not (S.esp or S.cardOn or S.aimOn) then ESP.list, ESP.count, ESP.npcs = {}, 0, {}; return end
-    local list, npcs = {}, {}
+    if not mx or not (S.esp or S.cardOn or S.aimOn or S.mapOn) then ESP.list, ESP.count, ESP.npcs, ESP.map = {}, 0, {}, {}; return end
+    local list, npcs, map = {}, {}, {}
     for _, s in ipairs(ESP.SRC) do
         for _, e in ipairs(s.out or {}) do if e.key ~= ESP.me and e.key ~= ESP.me2 then      -- yourself and the animal you ride
             e.d = vlen(e.x - mx, e.y - my, e.z - mz)
             if e.npc and e.d <= S.liveRange * 100 then npcs[#npcs + 1] = e end
-            if S.esp and S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
+            if S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
                and not (e.ore and (e.kind.id == "ore" or e.kind.id == "deep") and not S["ore_" .. e.ore.id]) then
                 e.col = e.hunts and ESP.HUNT or (e.ore and e.ore.col) or e.kind.col
-                list[#list + 1] = e
+                if S.esp then list[#list + 1] = e end
+                if S.mapOn then map[#map + 1] = e end            -- the minimap shows the same kinds, also with the labels off
             end
         end end
     end
     ESP.npcs = npcs
+    table.sort(map, function(p, q) return p.d < q.d end)
+    ESP.map = map
     table.sort(list, function(p, q)
         local a, b = p.kind.id == "player" or p.always or false, q.kind.id == "player" or q.always or false
         if a ~= b then return a end
@@ -2122,9 +2144,9 @@ function PM.mineHit(P, actor)
         Normal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 }, ImpactNormal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 },
         TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = actor, Component = comp, PhysMaterial = phys }
 end
-function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Mine ores off: " .. msg) end
+function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Auto miner disabled: " .. msg) end
 function PM.mineTick(pc, me, now)
-    if not S.mineOn then PM.MN = nil; return end
+    if not S.mineOn or not S.mineOre then PM.MN = nil; return end
     local MN = PM.MN
     if not MN then MN = { skip = {}, miss = {}, move = now, next = 0, bad = 0, unpaid = 0, hits = 0, paid = 0, count = 0 }; PM.MN = MN; ESP.restart() end
     if now < MN.next then return end
@@ -2214,7 +2236,8 @@ end
 function PM.mineText()
     local MN = PM.MN
     if S.mineKick and not S.mineOn then return "Off: the server closed the connection right after a hit." end
-    if not S.mineOn then return "Pickaxe in hand: hits the types switched on in ORE TYPES, also through walls and ground." end
+    if not S.mineOn then return "Off. Works with the tool in your hand, also through walls and ground." end
+    if not S.mineOre then return "Ores: off." end
     if not MN then return "Starting..." end
     if MN.why then return MN.why end
     if MN.job then return string.format("Mining %s: %d hits, %.1f kg", MN.job.e.name, MN.hits, MN.paid / 1000) end
@@ -2353,20 +2376,47 @@ function UI.CHOP.point(me, e, reach)                             -- where to hit
     return best, n
 end
 function UI.CHOP.gone(e) return not valid(e.a) or UI.dying(e.a) or ESP.hidden(e.a) end
+-- the interact parts of a corpse. They are components, but on a client the actor did not list the skinning part (log 27 Dec),
+-- so the list the InteractableComponent keeps itself (OwnedBehaviours) is read as well.
+UI.CHOP.PART = { Butcher = { "Butcher_Animal", "Harvest_Animal" }, Loot = { "Loot_Skinned_Animal", "Loot_Boss" } }
+function UI.CHOP.parts(a)
+    local L, seen = {}, {}
+    local function add(c)
+        c = unwrap(c)
+        if not valid(c) or seen[addr(c)] then return end
+        seen[addr(c)] = true
+        local cn = className(c)
+        if cn:find("Interactable", 1, true) and cn ~= "InteractableComponent" then L[#L + 1] = { c = c, cn = cn, ty = tonumber(c.InteractType) or 0 } end
+    end
+    local function comps(cls)
+        local ok, arr = pcall(function() return a:K2_GetComponentsByClass(lib(cls)) end)
+        return ok and toList(arr) or {}
+    end
+    for _, c in ipairs(comps("/Script/Icarus.InteractableBehaviour")) do pcall(add, c) end
+    for _, t in ipairs(comps("/Script/Icarus.TraitBehaviours")) do
+        t = unwrap(t)
+        local ok, own = pcall(function() return valid(t) and toList(t.OwnedBehaviours) or {} end)
+        for _, c in ipairs(ok and own or {}) do pcall(add, c) end
+    end
+    return L
+end
 function UI.CHOP.interact(me, e, what, P)                        -- like the interact key while you look at the corpse
-    local b
-    local ok, arr = pcall(function() return e.a:K2_GetComponentsByClass(lib("/Script/Icarus.InteractableBehaviour")) end)
-    for _, c in ipairs(ok and toList(arr) or {}) do c = unwrap(c); if valid(c) and className(c):find(what, 1, true) then b = c end end
-    if not b then logOnce("cint" .. what .. e.cn, "miner: %s has no part %s", e.cn, what); return false end
-    local ty, dur = tonumber(b.InteractType) or 0, 0
-    if what == "Butcher" then pcall(function() dur = tonumber(b.BaseSkinningDuration) or 0 end) end
+    local b, names = nil, {}
+    local L = UI.CHOP.parts(e.a)
+    for _, want in ipairs(UI.CHOP.PART[what]) do for _, p in ipairs(L) do if not b and p.cn:find(want, 1, true) then b = p end end end
+    for _, p in ipairs(L) do names[#names + 1] = p.cn .. " (" .. p.ty .. ")" end
+    logOnce("cparts" .. e.cn .. what, "miner: parts of %s for %s: %s", e.cn, what, #names > 0 and table.concat(names, ", ") or "none")
+    if not b then return false end
+    local ty, dur = b.ty, 0
+    if ty == 0 then ty = what == "Butcher" and 2 or 1 end        -- not readable: hold / press
+    if what == "Butcher" then pcall(function() dur = tonumber(b.c.BaseSkinningDuration) or 0 end) end
     local h, why = PM.mineHit(P, e.a)
     if not h then log("miner: %s", why); return false end
     local okI, err = pcall(function() me:UpdateCachedActiveInteractableHit(h); me:OnInteract(ty) end)
-    logOnce("cask" .. what, "miner: %s asked for %s, key type %d, base time %.1f s, distance %.1f m%s", what, e.cn, ty, dur, P.d / 100, okI and "" or ", failed: " .. tostring(err))
+    logOnce("cask" .. what, "miner: %s asked for %s (%s), key type %d, base time %.1f s, distance %.1f m%s", what, e.cn, b.cn, ty, dur, P.d / 100, okI and "" or ", failed: " .. tostring(err))
     return okI, dur
 end
-function UI.CHOP.off(k, msg) S[k] = false; saveSoon(); toast((k == "mineTree" and "Mine trees" or "Mine corpses") .. " off: " .. msg) end
+function UI.CHOP.off(k, msg) S.mineOn = false; saveSoon(); toast("Auto miner disabled: " .. (k == "mineTree" and "tree, " or "corpse, ") .. msg) end
 function UI.CHOP.name(e)
     if e.kind == "corpse" then return (UI.pretty(prettyClass(e.cn):gsub(" Corpse", ""))) .. " corpse" end
     return e.kind == "log" and "log" or e.part or "tree"
@@ -2387,7 +2437,7 @@ function UI.CHOP.hit(C, me, e, P, n, now)
 end
 function UI.CHOP.tick(pc, me, now)
     local U = UI.CHOP
-    if not S.mineTree and not S.mineCorpse then U.C = nil; return end
+    if not S.mineOn or not S.mineTree and not S.mineCorpse then U.C = nil; return end
     local C = U.C
     if not C then C = { near = {}, at = {}, skip = {}, bad = {}, hits = 0, next = 0, split = 0 }; U.C = C end
     U.scan(C, me, now)
@@ -2404,9 +2454,10 @@ function UI.CHOP.tick(pc, me, now)
         local gone = U.gone(e)
         if J.what == "Butcher" or J.what == "Loot" then
             local done = gone or U.yes(e.a, J.what == "Butcher" and "HasBeenSkinned" or "IsSkeleton")
+            if not gone and not J.began and U.yes(e.a, "CurrentlyBeingHarvested") then J.began = now end
             if not done and now < J.till then return end
             C.job = nil
-            logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s", J.what, e.cn, done and "done" or "NOT done", now - J.t)
+            logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s, skinning seen: %s", J.what, e.cn, done and "done" or "NOT done", now - J.t, J.began and string.format("after %.1f s", J.began - J.t) or "no")
             if J.what == "Loot" then C.looted = C.looted or {}; C.looted[e.key] = true
             elseif not done then
                 C.bad[e.key] = (C.bad[e.key] or 0) + 1
@@ -2478,7 +2529,7 @@ function UI.CHOP.tick(pc, me, now)
                     local ok, dur = U.interact(me, e, what, P)
                     C.first, C.sent, C.by = C.first or now, now, "mineCorpse"
                     if ok then C.job = { e = e, what = what, t = now, till = now + (what == "Loot" and 2 or math.max(dur, 1) + 6) }
-                    else C.skip[e.key] = now + 60 end
+                    else C.skip[e.key] = now + 60; toast("Corpse: no " .. (what == "Loot" and "loot" or "skinning") .. " part found (see the log)") end
                     return
                 elseif P then
                     if e.kind == "tree" and e.part == "stump" and e.key ~= C.last then      -- stumps last, and not while the tree is falling
@@ -2495,13 +2546,14 @@ function UI.CHOP.leave(now)                                      -- world change
     local C = UI.CHOP.C
     UI.CHOP.C = nil
     if not C or C.auth or S.chopOk or not C.sent or now - C.sent > 10 then return end
-    S[C.by], S.chopKick = false, true
+    S.mineOn, S.chopKick = false, true
     saveSoon()
     log("miner as client: world change %.1f s after a tree / corpse request, probably kicked -> switched off", now - C.sent)
 end
 function UI.CHOP.text()
     local C = UI.CHOP.C
-    if S.chopKick and not C then return "Trees / corpses: off, the server closed the connection right after a request." end
+    if S.chopKick and not S.mineOn then return "Off: the server closed the connection right after a tree / corpse request." end
+    if not S.mineTree and not S.mineCorpse then return "Trees and corpses: off." end
     if not C then return "Trees: axe. Corpses: knife to skin, pickaxe for the bones. Mind the falling tree." end
     local J = C.job
     if J and J.what == "Butcher" then return "Skinning, stay here..." end
@@ -3708,9 +3760,9 @@ local TABS = {
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
     { id = "combat",   name = "Combat",     title = "Head, aim, attack timer and prediction" },
     { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, recoil, bow, shot path and durability" },
-    { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
+    { id = "info",     name = "Info",       title = "Stats with time left, creature card and minimap" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
-    { id = "items",    name = "Items",      title = "Give yourself items: search, amount and favourites" },
+    { id = "items",    name = "Item spawn", title = "Give yourself items: search, amount and favourites" },
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
@@ -3810,8 +3862,10 @@ end
 function SET.armed(id) return M.confirm == id and os.clock() - M.confirmT < 3 end
 
 local Mouse = { x = -1, y = -1 }
+M.scroll, M.scrollMax = 0, 0                                     -- a tab that is taller than the window, in pixels
+function M.scrollTo(v) M.scroll = clamp(v, 0, M.scrollMax) end
 local function inRect(x, y, rx, ry, rw, rh) return x >= rx and x <= rx + rw and y >= ry and y <= ry + rh end
-local function hov(x, y, w, h) return inRect(Mouse.x, Mouse.y, x, y, w, h) end
+local function hov(x, y, w, h) return not (G.clip and (Mouse.y < G.clip[1] or Mouse.y > G.clip[2])) and inRect(Mouse.x, Mouse.y, x, y, w, h) end
 
 local toggleMenu, switchTab
 
@@ -4441,7 +4495,9 @@ function HUD.place(id, w, h)
     local cw, ch = (Cam.w or 1920) / (Cam.scale or 1), (Cam.h or 1080) / (Cam.scale or 1)
     local x, y = S[id .. "X"], S[id .. "Y"]
     if x < 0 or y < 0 then
-        if id == "info" then x, y = 24, ch * 0.32 else x, y = cw - w - 24, ch * 0.32 end
+        if id == "info" then x, y = 24, ch * 0.32
+        elseif id == "map" then x, y = cw - w - 24, 24
+        else x, y = cw - w - 24, math.max(ch * 0.32, S.mapOn and S.mapX < 0 and S.mapSize + 60 or 0) end
     end
     x, y = clamp(x, 0, math.max(0, cw - w)), clamp(y, 0, math.max(0, ch - h))
     HUD.box = HUD.box or {}
@@ -4461,7 +4517,7 @@ function HUD.frame(id, x, y, w, h, k)
     HUD.rect(x - 1, y + h, w + 2, 1, col, ea)
     HUD.rect(x - 1, y, w + 2, 2 * k, T.green, hot and 1 or math.min(1, a * 1.5))
 end
-function HUD.panel()
+function HUD.panel(pawn)
     HUD.begin("info")
     local V = HUD.V
     if S.infoOn and V then
@@ -4473,6 +4529,7 @@ function HUD.panel()
         if S.infoTemp and V.tin then extra[#extra + 1] = { "Body / outside", string.format("%.1f / %s C", V.tin / 100, V.tout and string.format("%.1f", V.tout / 100) or "?") } end
         if S.infoClock and V.clock then extra[#extra + 1] = { "Time", V.clock } end
         if S.infoBiome and V.biome then extra[#extra + 1] = { "Biome", UI.pretty(V.biome) } end
+        if S.infoSpeed then extra[#extra + 1] = { "Speed", string.format("%.1f m/s", PM.speedNow(ESP.mount or pawn)) } end
         local w, rh, eh = 250 * k, 30 * k, 20 * k
         local h = 12 * k + rows * rh + #extra * eh + (#extra > 0 and 4 * k or 0)
         local x, y = HUD.place("info", w, h)
@@ -4559,6 +4616,57 @@ function HUD.creature()
     elseif HUD.box then HUD.box.card = nil end
     HUD.finish()
 end
+-- Minimap: you in the middle, a dot for everything the ESP knows (ESP.map), waypoints, N at the edge.
+-- North = -Y of the world, right = +X. Redrawn 15 times a second, at most 60 dots.
+HUD.MAPDOTS = 60
+function HUD.map(pawn)
+    HUD.begin("map")
+    local x0, y0, z0 = nil, nil, nil
+    if S.mapOn and Cam.ok then x0, y0, z0 = actorLoc(pawn) end
+    if x0 then
+        local px, py = x0, y0
+        if S.freecam and Cam.x then x0, y0, z0 = Cam.x, Cam.y, Cam.z end
+        local w, m = S.mapSize, 5
+        local x, y = HUD.place("map", w, w)
+        HUD.frame("map", x, y, w, w, 1)
+        local cx, cy, R = x + w * 0.5, y + w * 0.5, w * 0.5 - m
+        HUD.rect(cx - 0.5, y + 2, 1, w - 2, T.dim, 0.25)
+        HUD.rect(x, cy - 0.5, w, 1, T.dim, 0.25)
+        local l = math.sqrt(Cam.fx * Cam.fx + Cam.fy * Cam.fy)
+        local vx, vy = 0, -1                                     -- direction you look at, on the ground
+        if l > 0.01 then vx, vy = Cam.fx / l, Cam.fy / l end
+        local ux, uy = 0, -1                                     -- direction that is up on the map
+        if S.mapTurn then ux, uy = vx, vy end
+        local k = R / (S.mapRange * 100)
+        local function put(wx, wy, size, col, a, edge)
+            local dx, dy = (wx - x0) * k, (wy - y0) * k
+            local sx, sy = dy * ux - dx * uy, -(dx * ux + dy * uy)
+            local far = math.max(math.abs(sx), math.abs(sy))
+            if far > R then
+                if not edge then return false end
+                sx, sy = sx * R / far, sy * R / far
+            end
+            HUD.rect(cx + sx - size * 0.5, cy + sy - size * 0.5, size, size, col, a)
+            return true
+        end
+        local n = 0
+        for _, e in ipairs(ESP.map or {}) do
+            if n >= HUD.MAPDOTS then break end
+            local live = e.npc or e.kind.id == "player"
+            if put(e.x, e.y, live and 7 or 5, e.col, math.abs(e.z - z0) > 1000 and 0.45 or 1, e.hunts or e.kind.id == "player" or e.always) then n = n + 1 end
+        end
+        if S.mapMarks then for _, p in ipairs(WP.load()) do if p.world == WP.key then put(p.x, p.y, 8, T.green, 1, true) end end end
+        if S.freecam then put(px, py, 7, T.white, 1, true) end
+        local fx, fy = vy * ux - vx * uy, -(vx * ux + vy * uy)   -- your view: three small dots in front of you
+        for i = 1, 3 do HUD.rect(cx + fx * i * 5 - 1, cy + fy * i * 5 - 1, 2, 2, T.white, 1) end
+        HUD.rect(cx - 3, cy - 3, 6, 6, T.white, 1)
+        local nx, ny = -ux, uy                                   -- north (0, -1) on the map
+        local far = math.max(math.abs(nx), math.abs(ny))
+        HUD.text("N", cx + nx / far * (R - 6), cy + ny / far * (R - 6), T.text, 11, 0.5, true)
+        HUD.text(S.mapRange .. " m", x + 6, y + w - 10, T.dim, 10, 0)
+    elseif HUD.box then HUD.box.map = nil end
+    HUD.finish()
+end
 function HUD.tick(pc, pawn, now)
     local d = HUD.drag
     if d then
@@ -4567,9 +4675,14 @@ function HUD.tick(pc, pawn, now)
     if S.infoOn or S.deathMark then HUD.read(pc, pawn, now) end
     if UI.hidden then return end                                 -- a menu of the game is open
     HUD.aim(now)
+    if now >= (HUD.mapAt or 0) or HUD.drag then
+        HUD.mapAt = now + 0.066
+        if S.mapOn and S.mapMarks then WP.world(pc, now) end
+        UI.timed("map", HUD.map, pawn)
+    end
     if now >= (HUD.drawAt or 0) or HUD.drag or M.open then
         HUD.drawAt = now + 0.1
-        HUD.panel()
+        HUD.panel(pawn)
         HUD.creature()
     end
 end
@@ -4832,11 +4945,14 @@ function UI.ITM.done(msg) UI.ITM.job = nil; UI.ITM.last = msg; toast(msg) end
 function UI.ITM.tick(pc, me, now)
     local I = UI.ITM
     local open = M.open and TABS[M.tab].id == "items"
-    if open then
-        I.names()
+    if open then I.names() end
+    if M.open and (open or M.scrollMax > 0) then
         for d, k in pairs({ [-1] = "MouseScrollUp", [1] = "MouseScrollDown" }) do
             local ok, on = pcall(function() return pc:WasInputKeyJustPressed({ KeyName = FName(k) }) end)
-            if ok and on == true then I.scroll(d); logOnce("itemwheel", "items: the mouse wheel reaches the menu") end
+            if ok and on == true then
+                if open then I.scroll(d) else M.scrollTo(M.scroll + d * 60 * S.menuSize / 13) end
+                logOnce("itemwheel", "items: the mouse wheel reaches the menu")
+            end
         end
     end
     if not open and not I.job then return end
@@ -5017,15 +5133,6 @@ local function cardsFor(id)
                 { t = "text", text = function() return string.format("%d things shown. Red creature = it is after you.", ESP.count) end },
             } },
             { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
-            { title = "AUTO MINER", items = {
-                { t = "toggle", k = "mineOn", label = "Mine ores" },
-                { t = "toggle", k = "mineTree", label = "Mine trees" },
-                { t = "toggle", k = "mineCorpse", label = "Mine corpses" },
-                { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
-                { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
-                { t = "text", text = PM.mineText },
-                { t = "text", text = UI.CHOP.text },
-            } },
             { title = "RANGE", items = {
                 { t = "slider", k = "liveRange", label = "Creatures / tames", min = 20, max = 500, step = 10, fmt = "%d m" },
                 { t = "slider", k = "oreRange", label = "Ores", min = 50, max = 3000, step = 50, fmt = "%d m" },
@@ -5104,18 +5211,27 @@ local function cardsFor(id)
                 { t = "toggle", k = "infoTemp", label = "Temperature" },
                 { t = "toggle", k = "infoClock", label = "Clock" },
                 { t = "toggle", k = "infoBiome", label = "Biome" },
+                { t = "toggle", k = "infoSpeed", label = "Speed" },
                 { t = "slider", k = "infoSize", label = "Panel size", min = 8, max = 22, step = 1, fmt = "%d" },
-                { t = "slider", k = "infoBg", label = "Background (both panels)", min = 0, max = 100, step = 5, fmt = "%d%%" },
+                { t = "slider", k = "infoBg", label = "Background (all panels)", min = 0, max = 100, step = 5, fmt = "%d%%" },
                 { t = "text", text = "Time left needs 15 s of measuring." },
             } },
             { title = "CREATURE CARD", items = {
                 { t = "toggle", k = "cardOn", label = "Show card for the creature you look at" },
                 { t = "slider", k = "cardAngle", label = "Aim tolerance", min = 1, max = 20, step = 1, fmt = "%d deg" },
             } },
+            { title = "MINIMAP", items = {
+                { t = "toggle", k = "mapOn", label = "Show minimap" },
+                { t = "toggle", k = "mapTurn", label = "Turn with your view (off = north up)" },
+                { t = "toggle", k = "mapMarks", label = "Waypoints" },
+                { t = "slider", k = "mapRange", label = "Range", min = 25, max = 1000, step = 25, fmt = "%d m" },
+                { t = "slider", k = "mapSize", label = "Size", min = 140, max = 500, step = 10, fmt = "%d" },
+                { t = "text", text = "Shows the kinds and ore types switched on in Visuals. Faint = more than 10 m above or below you." },
+            } },
             { title = "POSITION", items = {
                 { t = "text", text = "Menu open: click a panel, move, click to place." },
                 { t = "button", label = "Reset positions", fn = function()
-                    S.infoX, S.infoY, S.cardX, S.cardY = -1, -1, -1, -1; saveSoon(); toast("Panels back in place") end },
+                    S.infoX, S.infoY, S.cardX, S.cardY, S.mapX, S.mapY = -1, -1, -1, -1, -1, -1; saveSoon(); toast("Panels back in place") end },
             } },
         }
     elseif id == "player" then
@@ -5153,6 +5269,16 @@ local function cardsFor(id)
                 { t = "toggle", k = "noOver", label = "No slowdown when overweight" },
                 { t = "slider", k = "overMin", label = "At least, while overweight", min = 1, max = 3, step = 0.1, fmt = "x%.1f" },
                 { t = "text", text = PM.overText },
+            } },
+            { title = "AUTO MINER", items = {
+                { t = "toggle", k = "mineOn", label = "Auto miner" },
+                { t = "toggle", k = "mineOre", label = "Mine ores" },
+                { t = "toggle", k = "mineTree", label = "Mine trees" },
+                { t = "toggle", k = "mineCorpse", label = "Mine corpses" },
+                { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
+                { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
+                { t = "text", text = PM.mineText },
+                { t = "text", text = UI.CHOP.text },
             } },
             { title = "BACKPACK", items = {
                 { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
@@ -5343,7 +5469,7 @@ end
 
 local function setValue(k, v)
     S[k] = v
-    if k:sub(1, 3) == "esp" or k:find("Range$") then ESP.restart() elseif k:sub(1, 4) == "ore_" or k == "oreMax" then ESP.nextMerge = 0 end
+    if k:sub(1, 3) == "esp" or k:find("Range$") or k == "mapOn" or k == "mineOre" then ESP.restart() elseif k:sub(1, 4) == "ore_" or k == "oreMax" then ESP.nextMerge = 0 end
     saveSoon()
 end
 
@@ -5355,6 +5481,10 @@ end
 local function focusable(x, y, w, h, adjust)
     local list = G.focusNew
     list[#list + 1] = { x = x, y = y, w = w, h = h, adjust = adjust }
+    local c = G.clip
+    if c and #list == M.focus and M.focusMove then               -- arrow keys: bring the row into view
+        if y < c[1] + 8 then M.scrollTo(M.scroll + y - c[1] - 8) elseif y + h > c[2] - 8 then M.scrollTo(M.scroll + y + h - c[2] + 8) end
+    end
     return #list == M.focus
 end
 
@@ -5610,6 +5740,7 @@ local function renderMenu(now)
     if not G.wx then G.wx, G.wy = 80, 80 end
     local tabId = TABS[M.tab].id
     local cards, wantH = nil, Hmax
+    M.scrollMax = 0
     if tabId ~= "keys" and tabId ~= "items" then
         cards = cardsFor(tabId)
         local col = { 0, 0 }
@@ -5617,8 +5748,13 @@ local function renderMenu(now)
             local i = (col[1] <= col[2]) and 1 or 2
             col[i] = col[i] + cardHeight(c) * k + 14 * k
         end
-        M.fullH = (head + math.max(col[1], col[2]) + foot) / k + 32       -- must stay below 850, else cards run into the footer
-        wantH = clamp(head + 16 * k + math.max(col[1], col[2]) + foot + 16 * k, (92 + #TABS * 46 + 70) * k, Hmax)
+        M.fullH = (head + math.max(col[1], col[2]) + foot) / k + 32
+        local least = (92 + #TABS * 46 + 70) * k                 -- the tab names must fit
+        local most = math.max(least, math.min(Hmax, (Cam.h or 1080) / (Cam.scale or 1) - 40))      -- never taller than the screen
+        local full = head + 32 * k + math.max(col[1], col[2]) + foot
+        wantH = clamp(full, least, most)
+        M.scrollMax = math.max(0, full - wantH)
+        M.scrollTo(M.scroll)
     end
     local H = M.tween("winH", wantH, 16)
     local x0, y0 = G.wx, G.wy + (1 - vis) * 14 * k
@@ -5688,13 +5824,25 @@ local function renderMenu(now)
         UI.ITM.draw(cx, cy, cw, ch, k, fs)
     else
         local gap = 14 * k
-        local colW = (cw - gap) / 2
-        local colY = { cy, cy }
+        local bar = M.scrollMax > 0
+        local colW = (cw - gap - (bar and 8 * k or 0)) / 2
+        local top, bottom = y0 + head + 2, y0 + H - foot - 1
+        if bar then G.clip = { top, bottom } end
+        local colY = { cy - M.scroll, cy - M.scroll }
+        if not bar then colY = { cy, cy } end
         for _, c in ipairs(cards) do
             local h = cardHeight(c) * k
             local i = (colY[1] <= colY[2]) and 1 or 2
             drawCard(c, cx + (i - 1) * (colW + gap), colY[i], colW, h, k, fs)
             colY[i] = colY[i] + h + gap
+        end
+        G.clip, M.focusMove = nil, nil
+        if bar then                                              -- scroll bar: a click jumps there
+            local bx, by, bh = x0 + W - 18 * k, top + 8 * k, bottom - top - 16 * k
+            local size = math.max(24 * k, bh * bh / (bh + M.scrollMax))
+            gRect(bx, by, 8 * k, bh, T.field, 1, 2 * k)
+            gRect(bx, by + (bh - size) * M.scroll / M.scrollMax, 8 * k, size, hov(bx - 6 * k, by, 20 * k, bh) and T.green or T.ctrlHov, 1, 2 * k)
+            hit(bx - 6 * k, by, 20 * k, bh, function() M.scrollTo(clamp((Mouse.y - by - size * 0.5) / math.max(1, bh - size), 0, 1) * M.scrollMax) end)
         end
     end
     G.alpha = vis
@@ -5776,7 +5924,7 @@ function switchTab(d)
     M.capture = nil
     if d ~= 0 then M.tabT = os.clock() end
     M.tab = ((M.tab - 1 + d) % #TABS) + 1
-    M.focus = 0
+    M.focus, M.scroll = 0, 0
 end
 
 local function keyMove(d) if M.open then M.keyQ[#M.keyQ + 1] = { move = d } end end
@@ -5789,7 +5937,7 @@ local function processKeys()
     for _, a in ipairs(q) do
         local n = #G.focus
         if a.move then
-            if n > 0 then M.focus = clamp(M.focus + a.move, 1, n) end
+            if n > 0 then M.focus = clamp(M.focus + a.move, 1, n); M.focusMove = true end
         elseif a.adjust then
             local f = G.focus[M.focus]
             if f then
@@ -5858,7 +6006,7 @@ local function fireToggles(name)
                 BIND.on[f.id] = not BIND.on[f.id]; on = BIND.on[f.id]
             end
             if f.kind ~= "action" and (f.kind ~= "held" or S.aimOn) then
-                msgs[#msgs + 1] = f.name .. (on and " ON" or " OFF") .. ((f.host and not M.auth) and " (host only)" or "")
+                msgs[#msgs + 1] = f.name .. (f.words or { " ON", " OFF" })[on and 1 or 2] .. ((f.host and not M.auth) and " (host only)" or "")
             end
         end
     end

@@ -709,7 +709,7 @@ do
         assert(rawget(h.Component, "weak") and h.bBlockingHit and h.Component:Get().rock == h.Actor, "hit incomplete")
         log[#log + 1] = { t = E.t, a = h.Actor, c = h.Component:Get() }; if E.chop then E.chop(h.Actor, h.Component:Get(), #log) end end }, "BP_ActionableBehaviour_Generic_Melee_C")
     local axe, pick, knife = tool("Platinum_Axe"), tool("Iron_Pickaxe"), tool("Metal_Knife")
-    local function off() S.mineOn, S.mineTree, S.mineCorpse = false, false, false; E.tick(5); log = {} end
+    local function off() S.mineOn, S.mineTree, S.mineCorpse = false, false, false; E.tick(5); log = {}; S.mineOn = true end
     off(); S.esp, S.cardOn, S.aimOn = false, false, false; E.AUTH = true; E.me.loc = E.vec(3700, 5000, 0)
     -- one tree: 4 hits fell it, the lying trunk (2 hits) becomes a log, the log (3 hits) becomes wood; the stump goes last
     local tree = E.actor("BP_TreeBase_C", 4000, 5000, -90, {}); tree.TreePrimitives = E.arr({})
@@ -742,7 +742,10 @@ do
     local asked = {}
     local function corpse(cn, x, y) local c = E.actor(cn, x, y, 0, { HasBeenSkinned = 0, IsSkeleton = 0, CurrentlyBeingHarvested = 0 }); c.SkeletalMeshRoot = ball(c, x, y, 0, 50, { cls = "SkeletalMeshComponent" })
         local but, loot = E.U({ InteractType = 2, BaseSkinningDuration = 2 }, "BP_Interactable_Butcher_Animal_C"), E.U({ InteractType = 1 }, "BP_Interactable_Loot_Skinned_Animal_C")
-        c.K2_GetComponentsByClass = function() return E.arr({ loot, but }) end; return c end
+        if cn:find("Wolf") then but = E.U({ InteractType = 2, BaseSkinningDuration = 2 }, "BP_Interactable_Harvest_Animal_C") end
+        local saw, comp = E.U({ InteractType = 2 }, "BP_Interactable_Chainsaw_Skin_C"), nil
+        comp = E.U({ OwnedBehaviours = E.arr({ saw, loot, but }) }, "InteractableComponent")
+        c.K2_GetComponentsByClass = function(_, cls) return E.arr(cls == E.objects["/Script/Icarus.TraitBehaviours"] and { comp } or {}) end; return c end
     local wolf, pet = corpse("BP_Wolf_Corpse_C", 3900, 5000), corpse("BP_Buffalo_Mount_Corpse_C", 3750, 5000)
     E.byClass.BP_GOAP_Corpse_C = { pet, wolf }
     E.me.UpdateCachedActiveInteractableHit = function(self, h) assert(h.Component:Get().rock == h.Actor); self.look = h.Actor end
@@ -757,7 +760,7 @@ do
     local w2 = corpse("BP_Wolf_Corpse_C", 3900, 5000); E.byClass.BP_GOAP_Corpse_C = { w2 }; asked = {}; E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty } end; E.inHand = knife; E.tick(900); check(#asked == 3, "tries: " .. #asked)
     -- an axe does not mine ore, and the three switches are in the menu
     off(); E.byClass.BP_GOAP_Corpse_C = {}; E.me.loc = E.vec(3700, 1000, 0); E.inHand = axe; E.iron.VoxelState.bIsFullyMined = 0; S.mineOn = true; E.tick(200); check(#log == 0, "ore hit with an axe"); off()
-    menu("Visuals"); E.tick(5); local sh = E.shown(); check(sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
+    menu("Visuals"); E.tick(5); check(not E.shown():find("Mine ores"), "miner still in Visuals"); close(); menu("Player"); E.tick(5); local sh = E.shown(); check(sh:find("Auto miner") and sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
     kslo.GetComponentBounds = gcb; E.chop = nil; 
     E.byClass.TreeBase, E.byClass.BP_StaticItem_TreePrimitive_C, E.byClass.BP_GOAP_Corpse_C = nil, nil, nil; E.me.loc, E.inHand, E.AUTH = me0, hand, auth; E.tick(20)
 end
@@ -770,7 +773,7 @@ do
     local function ids() local t = {}; for _, it in ipairs(I.find()) do t[#t + 1] = it.id end return t end
     local function pics() local n = 0; for _, w in ipairs(E.widgets) do if w.soft and w.vis == 3 then n = n + 1 end end return n end
     local function btn(label) E.clickText("^" .. label .. "$") end
-    menu("Items"); E.tick(1); check(pics() == 0, "white boxes while loading"); E.tick(60)
+    menu("Item spawn"); E.tick(1); check(pics() == 0, "white boxes while loading"); E.tick(60)
     check(E.logHas("items: 34 names read"), "list"); check(E.itemReads == 1, "list read " .. E.itemReads .. " times"); check(E.logHas("items: 33 of 34 with the game's own name"), "names")
     check(pics() == 33, "pictures: " .. pics()); check(E.shown():find("Pickaxe Rack"), "item without a picture has no name"); check(E.shown():find("34 items"), "count")
     local loads = E.picLoads; E.tick(100); check(E.picLoads == loads, "pictures loaded again and again")
@@ -1001,8 +1004,8 @@ do
     local seen = 0
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
         E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
-        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Items", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
-            menu(tab); T.M.fullH = 0; E.tick(5); check(T.M.fullH <= 850, tab .. ": cards run into the footer, " .. T.M.fullH)
+        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Item spawn", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
+            menu(tab); T.M.fullH = 0; E.tick(60); check(T.M.fullH <= 850 or T.M.scrollMax > 0, tab .. ": too tall without a scroll bar, " .. T.M.fullH); check(T.M.win[4] <= 1080 or tab == "Item spawn" or tab == "Keybinds", tab .. " taller than the screen")
             local b, win, z = boxes(), T.M.win, nil
             for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end
             local m = {}
@@ -1047,9 +1050,58 @@ do
     E.tick(5)
 end
 
+-- minimap, speed row, scroll bar, miner toast ------------------------------------
+do
+    local S, HUD, ESP = T.S, T.HUD, T.ESP
+    S.freecam = false; E.tick(120)
+    check(E.shown():find("|Speed|") and E.shown():find("|5.0 m/s"), "speed row")
+    S.infoSpeed = false; E.tick(10); check(not E.shown():find("|5.0 m/s"), "speed row stays"); S.infoSpeed = true
+    check(HUD.box.map and #ESP.map > 0, "no minimap"); check(E.shown():find("|N|") and E.shown():find("|100 m|"), "map texts")
+    local keep, L, tick = ESP.map, E.me.loc, ESP.merge
+    ESP.merge = function() end
+    local col = { 0.123, 0.5, 0.5 }
+    local function dot(dx, dy, kind, hunts)
+        ESP.map = { { x = L.X + dx, y = L.Y + dy, z = L.Z, d = 1, col = col, kind = ESP.K[kind], hunts = hunts } }; E.tick(8)
+        local b = HUD.box.map
+        for _, w in ipairs(E.widgets) do
+            local c, s = w.col, w.slotRef
+            if w.vis == 3 and c and (c.R or c[1]) == 0.123 then return s.pos.X + s.size.X / 2 - b[1] - b[3] / 2, s.pos.Y + s.size.Y / 2 - b[2] - b[4] / 2 end
+        end
+    end
+    local R = S.mapSize / 2 - 5
+    local yaw = E.camRot.Yaw
+    local function at(what, x, y, wx, wy) check(x and near(x, wx, 1) and near(y, wy, 1), what .. ": " .. tostring(x) .. "," .. tostring(y)) end
+    E.camRot.Yaw = 0; S.mapTurn = true
+    local x, y = dot(5000, 0, "ore"); at("in front is up", x, y, 0, -R / 2)
+    x, y = dot(0, 5000, "ore"); at("right is right", x, y, R / 2, 0)
+    E.camRot.Yaw = 90; x, y = dot(0, 5000, "ore"); at("turned: in front is up", x, y, 0, -R / 2)
+    x, y = dot(5000, 0, "ore"); at("turned: left", x, y, -R / 2, 0)
+    S.mapTurn = false; x, y = dot(5000, 0, "ore"); at("north up: +X is right", x, y, R / 2, 0)
+    x, y = dot(0, -5000, "ore"); at("north up: -Y is up", x, y, 0, -R / 2)
+    check(dot(20000, 0, "ore") == nil, "ore outside the range drawn"); x, y = dot(20000, 0, "creature", true); at("hunter at the edge", x, y, R, 0)
+    ESP.merge, ESP.map, S.mapTurn, E.camRot.Yaw = tick, keep, true, yaw
+    S.mapOn = false; E.tick(8); check(not HUD.box.map and not E.shown():find("|N|"), "map stays"); S.mapOn = true
+    -- labels off: the map goes on
+    S.esp = false; E.tick(300); check(#ESP.map > 0 and #ESP.list == 0, "map needs the labels"); S.esp = true; E.tick(100)
+    -- scroll
+    menu("Player"); E.tick(60); local M = T.M
+    check(M.scrollMax > 0, "Player does not scroll"); check(E.shown():find("SURVIVAL"), "top")
+    local function inside() local b, z = M.win[2] + M.win[4], E.find("^TRAINER$").slotRef.z; for _, w in ipairs(E.widgets) do local s = w.slotRef; if w.vis == 3 and w.text and s and s.pos and s.z == z and s.pos.X > M.win[1] + 200 and s.pos.X < M.win[1] + M.win[3] and s.pos.Y > b then return w.text end end end
+    check(not inside(), "text below the window")
+    E.wheel.MouseScrollDown = true; E.tick(60); E.wheel.MouseScrollDown = nil; E.tick(3)
+    check(M.scroll == M.scrollMax, "wheel: " .. M.scroll .. " of " .. M.scrollMax); check(E.shown():find("Sort backpack") and not E.shown():find("SURVIVAL"), "bottom not shown"); check(not inside(), "text below the window after scrolling")
+    E.wheel.MouseScrollUp = true; E.tick(60); E.wheel.MouseScrollUp = nil; E.tick(3); check(M.scroll == 0, "wheel up")
+    E.click(M.win[1] + M.win[3] - 14, M.win[2] + M.win[4] - 50); E.tick(3); check(M.scroll == M.scrollMax, "click on the bar"); M.scrollTo(0)
+    for _ = 1, 60 do E.press("DOWN_ARROW") end; E.tick(5); check(M.scroll > 0, "arrow keys do not scroll"); close()
+    menu("Info"); check(M.scroll == 0, "scroll kept on another tab"); close()
+    -- toast of the miner
+    S.key_mineOn, S.kmode_mineOn, S.mineOn = "F6", 1, false
+    E.press("F6"); E.tick(2); check(E.shown():find("Auto miner enabled"), "toast on"); E.press("F6"); E.tick(2); check(E.shown():find("Auto miner disabled"), "toast off"); S.key_mineOn = ""
+end
+
 -- panel background ------------------------------------------------------------
 do
-    menu("Info"); check(E.find("^Background %(both panels%)$"), "no background slider"); close()
+    menu("Info"); check(E.find("^Background %(all panels%)$"), "no background slider"); close()
     local function big() local n = 0; for _, w in ipairs(E.widgets) do local c = w.col; if w.vis == 3 and w.slotRef and w.slotRef.size and w.slotRef.size.X > 200 and w.slotRef.size.Y > 80 and c and c[4] and c[4] > 0.01 then n = math.max(n, c[4]) end end return n end
     T.S.infoBg = 100; E.tick(5); local a = big(); T.S.infoBg = 0; E.tick(5); local b = big(); T.S.infoBg = 80
     check(near(a, 1, 0.01) and b == 0, "background strength: " .. a .. " " .. b)

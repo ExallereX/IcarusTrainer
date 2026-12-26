@@ -69,13 +69,13 @@ ICT_TEST.S.profile, ICT_TEST.S.profiles = "Default", "Default|Cave run|Cave run 
 E.AUTH = os.getenv("CLIENT") ~= "1"; E.tick(5)
 render("esp-view")
 E.press("INS"); E.tick(3)
-for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Items", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
+for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Item spawn", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
     E.clickText("^" .. tab .. "$"); E.tick(5)
     local o = render("menu-" .. tab:lower():gsub(" ", "-"))
     io.write(string.format("menu-%s.svg%s\n", tab:lower():gsub(" ", "-"), o > 0 and ("  (" .. o .. " texts past the screen edge)") or ""))
 end
 ICT_TEST.S.itemFav = "Iron_Pickaxe|Wood"
-E.clickText("^Items$"); E.tick(100); ICT_TEST.UI.ITM.sel = "Wood"; E.tick(40); render("menu-items-search"); io.write("menu-items-search.svg\n")
+E.clickText("^Item spawn$"); E.tick(100); ICT_TEST.UI.ITM.sel = "Wood"; E.tick(40); render("menu-items-search"); io.write("menu-items-search.svg\n")
 E.clickText("^Keybinds$"); E.tick(5)
 do local w = E.find("^No fog$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
 render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")
