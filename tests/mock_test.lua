@@ -693,6 +693,15 @@ do
     E.type("pick"); E.tick(5); check(#ids() == 3 and ids()[1] == "Pickaxe_Rack", "search " .. table.concat(ids(), ",")); check(E.picLoads == loads, "search loads known pictures again")
     E.type(" iron"); E.tick(5); check(#ids() == 1 and ids()[1] == "Iron_Pickaxe", "two words"); E.press("DEL"); E.type("oak"); E.tick(5); check(ids()[1] == "Wood", "the game's name"); E.press("DEL"); E.type("wood"); E.tick(5); check(ids()[1] == "Wood", "id")
     E.press("DEL"); E.type("zzz"); E.tick(5); check(E.shown():find("No item with this name") and pics() == 0, "no hit"); btn("Clear"); E.tick(5); check(#ids() == 34, "clear")
+    -- categories: field guide with its names and order, together with search and favourites
+    local function cats() local t = {}; for _, c in ipairs(I.cats) do t[#t + 1] = c.name .. "=" .. c.n end return table.concat(t, ",") end
+    check(cats() == "Raw Materials=31,Tools & Gear=2,Other=1", "categories " .. cats()); check(E.guideAsks == 34, "asked " .. E.guideAsks)
+    btn("Tools & Gear"); E.tick(5); check(#ids() == 2 and E.shown():find("2 items"), "category"); E.type("iron"); E.tick(3); check(#ids() == 1, "category and search")
+    btn("Raw Materials"); E.tick(3); check(#ids() == 0 and E.shown():find("in this category"), "empty category"); E.press("DEL"); btn("Other"); E.tick(3); check(#ids() == 1 and ids()[1] == "Pickaxe_Rack", "other")
+    btn("All"); E.tick(5); check(#ids() == 34, "all")
+    local function again() I.named, I.nameAt, I.guide, I.cats = nil, nil, nil, nil; for _, it in ipairs(I.list) do it.guide, it.part, it.cat = nil, nil, nil end; E.tick(20) end
+    E.guideErr, E.guideAsks = true, 0; again(); check(cats() == "Tools=2,Resources=30,Other=2" and E.guideAsks == 1 and E.logHas("field guide not usable"), "without field guide " .. cats())
+    E.guideErr, E.guideEmpty = nil, true; again(); check(cats() == "Tools=2,Resources=30,Other=2", "empty field guide " .. cats()); E.guideEmpty = nil; again(); check(#I.cats == 3 and I.cats[1].name == "Raw Materials", "field guide again")
     -- pictures that never arrive, and a UE4SS that refuses the call: names instead, nothing white, no error
     local P = T.UI.PIC
     local function fresh() for _, e in ipairs(P.all) do e.widget:SetVisibility(1) end; P.reset() end

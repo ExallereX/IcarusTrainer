@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.12.0"
+local VERSION = "0.13.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -4171,16 +4171,71 @@ function UI.ITM.row(id, t)                                       -- the row with
     end)
     return ok and row or nil
 end
+-- Categories: those of the game's own field guide, with its names and order. Items it does not list are "Other".
+-- If the game does not answer, they are sorted by what the item data says (weapon, armour, food ...).
+UI.ITM.PARTS = { { "Weapons and ammo", "FirearmData", "RangedWeaponData", "AmmoType", "Ballistic" }, { "Armour", "Armour" }, { "Tools", "ToolDamage" },
+    { "Food and medicine", "Consumable" }, { "Building", "Buildable" }, { "Deployables", "Deployable" }, { "Resources", "Resource" } }
+function UI.ITM.sort1(it, t)                                     -- one item: it.guide = field guide row, it.part = by its data
+    local I = UI.ITM
+    local a = t[1]:FindRow(it.id)
+    local st = a and UI.row(a, "ItemStaticData")
+    if not st then return end
+    local d = t[2]:FindRow(st)
+    for _, p in ipairs(d and I.PARTS or {}) do
+        for i = 2, #p do if not it.part and UI.row(d, p[i]) then it.part = p[1] end end
+    end
+    if I.guide == false then return end
+    local lb = lib("/Script/Icarus.Default__FieldGuideFunctionLibrary")
+    if not I.guide then log("items: asking the field guide for categories, first %s", it.id) end        -- last line if the game does not survive it
+    local ok, c = pcall(function() local o = lb:GetCategoryForItem(a.ItemStaticData); return (o.RowName or o.Value):ToString() end)  -- row handle or row enum
+    if not ok then I.guide = false; log("items: field guide not usable: %s", (tostring(c):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); return end
+    I.guide = true
+    if c ~= "" and c ~= "None" then it.guide = c end
+end
+function UI.ITM.makeCats()                                       -- all items are read: buttons in the order of the game
+    local I = UI.ITM
+    local n, by, L = 0, {}, {}
+    for _, it in ipairs(I.list) do if it.guide then n = n + 1 end end
+    local useGuide = n >= #I.list * 0.1
+    local tab = useGuide and I.table("FieldGuideCategoriesTable")
+    for _, it in ipairs(I.list) do
+        local id = useGuide and it.guide or not useGuide and it.part or "Other"
+        it.cat = id
+        local c = by[id]
+        if not c then
+            c = { id = id, name = UI.pretty(id), n = 0, ord = id == "Other" and 1e9 or 1e6 }
+            if useGuide and id ~= "Other" and tab then
+                pcall(function()
+                    local row = tab:FindRow(id)
+                    c.ord = tonumber(row.DisplayOrder) or c.ord
+                    local s = row.DisplayName:ToString()
+                    if type(s) == "string" and s ~= "" then c.name = s end
+                end)
+            elseif not useGuide then for i, p in ipairs(I.PARTS) do if p[1] == id then c.ord = i end end end
+            by[id] = c; L[#L + 1] = c
+        end
+        c.n = c.n + 1
+    end
+    table.sort(L, function(a, b) if a.ord ~= b.ord then return a.ord < b.ord end return a.name < b.name end)
+    I.cats = L
+    local out = {}
+    for _, c in ipairs(L) do out[#out + 1] = c.name .. " " .. c.n end
+    log("items: categories from %s: %s", useGuide and "the field guide" or "the item data", table.concat(out, ", "))
+end
 function UI.ITM.names()                                          -- the names the game shows, 25 items per frame, once per start
     local I = UI.ITM
     if not I.list or I.named then return end
     local t = I.tabs()
     if not t then I.named = true; return end
     I.nameAt = I.nameAt or 0
+    local t0 = os.clock()
     for _ = 1, 25 do
+        if os.clock() - t0 > 0.004 then break end                -- not longer than 4 ms per frame
         I.nameAt = I.nameAt + 1
         local it = I.list[I.nameAt]
         if not it then break end
+        local okC, errC = pcall(I.sort1, it, t)
+        if not okC then logOnce("itemsort", "items: %s not sorted: %s", it.id, tostring(errC)) end
         local row = I.row(it.id, t)
         if row then
             local ok, n = pcall(function() return row.DisplayName:ToString() end)
@@ -4191,6 +4246,7 @@ function UI.ITM.names()                                          -- the names th
     end
     if I.nameAt < #I.list then return end
     I.named = true
+    I.makeCats()
     table.sort(I.list, function(a, b) if a.low ~= b.low then return a.low < b.low end return a.id < b.id end)
     I.ver = I.ver + 1
     log("items: %d of %d with the game's own name", I.nNames or 0, #I.list)
@@ -4233,14 +4289,14 @@ end
 function UI.ITM.find()                                           -- every word has to be in the name or id; names that start with it first
     local I = UI.ITM
     local q = M.itemName:lower():gsub("%s+$", "")
-    local key = q .. "|" .. I.ver .. "|" .. (I.onlyFav and S.itemFav or "-")
+    local key = q .. "|" .. I.ver .. "|" .. (I.onlyFav and S.itemFav or "-") .. "|" .. (I.cat or "")
     if I.key == key and I.res then return I.res end
-    if I.q ~= q or I.favWas ~= I.onlyFav then I.top = 0 end
-    I.key, I.q, I.favWas = key, q, I.onlyFav
+    if I.q ~= q or I.favWas ~= I.onlyFav or I.catWas ~= I.cat then I.top = 0 end
+    I.key, I.q, I.favWas, I.catWas = key, q, I.onlyFav, I.cat
     local first, rest, words = {}, {}, {}
     for w in q:gmatch("%S+") do words[#words + 1] = w end
     for _, it in ipairs(I.list or {}) do
-        local hit = not I.onlyFav or I.isFav(it.id)
+        local hit = (not I.cat or it.cat == I.cat) and (not I.onlyFav or I.isFav(it.id))
         for _, w in ipairs(words) do if hit and not it.low:find(w, 1, true) then hit = false end end
         if hit then local t = it.low:sub(1, #q) == q and first or rest; t[#t + 1] = it end
     end
@@ -4363,9 +4419,25 @@ function UI.ITM.draw(cx, cy, cw, ch, k, fs)
     gText(string.format("Favourites (%d)", #I.favs()), x + w * 0.5, cy + bh * 0.5, I.onlyFav and T.green or T.dim, sfs, 0.5, 0.5, I.onlyFav, w - 10 * k)
     hit(x, cy, w, bh, function() I.onlyFav = not I.onlyFav end)
     gText(#res .. " items", cx + cw, cy + bh * 0.5, T.dim, sfs, 1, 0.5)
+    -- categories, as many lines as they need
+    local gy = cy + bh + 10 * k
+    if I.cats and #I.cats > 1 then
+        local px, h = cx, 26 * k
+        for i = 0, #I.cats do
+            local c = I.cats[i]
+            local on = I.cat == (c and c.id)
+            local lbl = c and c.name or "All"
+            local pw = math.min(UI.textW(lbl, sfs, true) + 20 * k, 220 * k)
+            if px > cx and px + pw > cx + cw then px, gy = cx, gy + h + 5 * k end
+            gCell(px, gy, pw, h, on, hov(px, gy, pw, h), k)
+            gText(lbl, px + pw * 0.5, gy + h * 0.5, on and T.green or T.dim, sfs, 0.5, 0.5, on, pw - 10 * k)
+            hit(px, gy, pw, h, function() I.cat = c and c.id or nil end)
+            px = px + pw + 5 * k
+        end
+        gy = gy + h + 10 * k
+    end
     -- grid
     local tile, panel = 64 * k, 100 * k
-    local gy = cy + bh + 10 * k
     local cols = math.max(1, math.floor((cw - 18 * k) / tile))
     local rows = math.max(1, math.floor((ch - (gy - cy) - panel - 24 * k) / tile))
     local all = math.ceil(#res / cols)
@@ -4387,7 +4459,7 @@ function UI.ITM.draw(cx, cy, cw, ch, k, fs)
         hit(tx, ty, tile, tile, function() I.sel = it.id end)
     end
     if #res == 0 then
-        gText(not I.list and "Reading the item list..." or v ~= "" and "No item with this name" or "No favourites yet: choose an item and press Favourite", cx, gy + 16 * k, T.dim, fs, nil, nil, nil, cw)
+        gText(not I.list and "Reading the item list..." or v ~= "" and (I.cat and "No item with this name in this category" or "No item with this name") or I.cat and "No favourites in this category" or "No favourites yet: choose an item and press Favourite", cx, gy + 16 * k, T.dim, fs, nil, nil, nil, cw)
     end
     -- bar: a click jumps there
     if last > 0 then

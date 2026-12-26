@@ -386,12 +386,18 @@ function E.setup()
     local stat, able = {}, {}
     for i, n in ipairs(names) do
         rows[n] = { __row = n, ItemStaticData = row(n .. "_S") }
-        stat[n .. "_S"] = { Itemable = row(n ~= "Pickaxe_Rack" and n .. "_I" or "None") }      -- one without name and picture
+        rows[n].ItemStaticData.__static = n
+        stat[n .. "_S"] = { Resource = row(n:find("Metal") and n or "None"), ToolDamage = row(n:find("_Pickaxe") and n or "None"), FirearmData = row("None"), Itemable = row(n ~= "Pickaxe_Rack" and n .. "_I" or "None") }      -- one without name and picture
         able[n .. "_I"] = { DisplayName = FText(n == "Wood" and "Oak Log" or (n:gsub("_", " "))), Icon = { __soft = n }, Weight = n == "Wood" and 1500 or 50, MaxStack = n == "Wood" and 100 or 1 }
     end
     E.texture = E.texture or U({}, "Texture2D")
     local function asset(cls, path, data) return U({ GetFullName = function() return cls .. " " .. path end, FindRow = function(_, n) assert(type(n) == "string"); return data[n] end }, cls) end
-    E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able) }
+    E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able),
+        FieldGuideCategoriesTable = asset("FieldGuideCategoriesTable", "/Game/Mock/D_FG.D_FG", { Tools = { DisplayOrder = 2, DisplayName = FText("Tools & Gear") }, Raw = { DisplayOrder = 1, DisplayName = FText("Raw Materials") } }) }
+    E.guide = E.guide or U({ GetCategoryForItem = function(_, h)
+        local n = assert(h.__static, "not the handle of the row"); E.guideAsks = (E.guideAsks or 0) + 1
+        if E.guideErr then error("no such function") end
+        return row(E.guideEmpty and "None" or n:find("_Pickaxe") and "Tools" or (n:find("Metal") or n == "Wood") and "Raw" or "None") end }, "FieldGuideFunctionLibrary")
     E.items = E.items or U({ GetFullName = function() return "ItemTemplateTable " .. tbl end, GetRowNames = function() E.itemReads = (E.itemReads or 0) + 1; return names end,
         FindRow = function(_, n) assert(type(n) == "string"); return rows[n] end }, "ItemTemplateTable")
     E.given = {}
@@ -511,6 +517,7 @@ end
 
 function StaticFindObject(p)
     if E.objects[p] then return E.objects[p] end
+    if E.guide and p == "/Script/Icarus.Default__FieldGuideFunctionLibrary" then return E.guide end
     if E.items and p == E.items:GetFullName():match("%s(.+)$") then return E.items end
     for _, t in pairs(E.tables or {}) do if p == t:GetFullName():match("%s(.+)$") then return t end end
     if p:match("^/Script/UMG%.") then return U({ __path = p }, "Class") end
