@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.5.1)
+# IcarusTrainer - features (0.5.2)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -13,7 +13,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Draw the bow faster (`drawSpeed`), own side | all; accepted by the server in the log of 25 Dec | `bow draw:` |
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
-| Combat | Attack timer | all | `attack: montage` |
+| Combat | Attack timer: `atkTimer` (time in the name), `atkRing` (closing ring + countdown, screen edge when it is beside or behind you), 6 nearest creatures | all | `attack: montage`, `attack shown:` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
 | Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default | all | `aim:` |
 | Combat | Creature movement line | all | |

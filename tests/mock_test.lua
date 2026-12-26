@@ -264,6 +264,19 @@ check(E.shown():find("HIT 0%.[67]s") and E.logHas("AnimNotify_PlayMontageNotify:
 E.wolf.Mesh.montage = E.horseMontage("zebra_Sleep_Montage", "Impact", 0.9); E.tick(3); check(not E.shown():find("HIT"), "sleeping horse attacks")
 E.wolf.Mesh.montage = E.montage("AM_Wolf_Howl", {}, false); E.tick(3); check(not E.shown():find("ATTACK"), "howl shown as an attack")
 E.wolf.Mesh.montage = nil; E.tick(3)
+do -- the attack in the world: ring that closes in, countdown, also beside / behind you
+    local function ring() local a, b = 1e9, -1e9; for _, w in ipairs(E.widgets) do if w.vis == 3 and w:GetFName():ToString():find("^ICT_Line") then a, b = math.min(a, w.slotRef.pos.X), math.max(b, w.slotRef.pos.X) end end return b - a end
+    only({ atkTimer = true, atkRing = true }); E.camRot.Pitch = -10
+    E.wolf.Mesh.montage, E.wolf.Mesh.pos = E.montage("AM_Wolf_Snap", { 1.0 }, true), 0.3; E.tick(5)
+    check(E.find("^HIT 1%.%d$"), "no countdown on the creature"); check(lines() == 20, "ring: " .. lines())
+    local far = ring(); E.wolf.Mesh.pos = 1.3; E.tick(5); check(ring() < far * 0.6, "ring does not close in: " .. far .. " " .. ring())
+    check(E.logHas("attack shown: BP_NPC_Wolf_Character_C at %d+ m, on the creature"), "log")
+    local wl = E.wolf.loc; E.wolf.loc = E.vec(-300, 50, 0); E.wolf.Mesh.pos = 0.9; E.tick(5)
+    check(E.find("^Conifer Wolf  HIT 0%.%d$"), "attack from behind is not shown: " .. E.shown():sub(1, 300)); check(lines() == 0, "ring behind you")
+    T.S.atkRing = false; E.tick(5); check(not E.find("^Conifer Wolf  HIT"), "switch off")
+    T.S.atkRing = true; T.S.esp = false; E.tick(5); check(not E.find("HIT %d"), "shown although the ESP is off"); T.S.esp = true
+    E.wolf.loc = wl; E.wolf.Mesh.montage = nil; E.tick(5); check(lines() == 0 and not E.find("HIT %d") and not E.find("^ATTACK$"), "attack over, mark still there"); E.camRot.Pitch = 0
+end
 -- movement: 5 m/s to the right for 2 s = 10 m; turning bends it
 only({ movePred = true, moveSec = 2 })
 check(lines() == 0, "standing creature has a line")
@@ -591,7 +604,7 @@ do
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
         E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
         for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
-            menu(tab); E.tick(5)
+            menu(tab); T.M.fullH = 0; E.tick(5); check(T.M.fullH <= 850, tab .. ": cards run into the footer, " .. T.M.fullH)
             local b, win, z = boxes(), T.M.win, nil
             for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end
             local m = {}

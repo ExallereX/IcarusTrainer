@@ -25,6 +25,8 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Menu text: give `gText` a `maxW` or use `M.textLines`; widths come from `UI.textW` (Roboto, points x 4/3). `tests/mock_test.lua` fails when texts overlap or leave the window. `tests/preview.lua` needs the Roboto font installed for true pictures.
 - The freecam is its own camera: `pc:FOV` alone is not enough, set its `CameraComponent`.
 - Aim assist targets `IcarusNPCGOAPCharacter` and worms (`IcarusPawn`, read by `ESP.READ.worm`), never players, tames or mounts (`IcarusMountCharacter`).
+- Attacks are read for the nearest creatures in `ESP.attackScan`, on the screen or not; never tie it to the label loop. The ring shows time, the reach is not known.
+- Cards of a tab may need at most 850 units of height (`M.fullH`, tested). Reorder cards when one column gets too long.
 - Worms have no `Mesh`, capsule or `CurrentTarget`: body in `MainMesh`, target in `TargetActor`, level in `CurrentLevel`, mouth in `CritArea_Mouth`.
 - main.lua is close to Lua's 200-local limit: put new functions in the tables.
 

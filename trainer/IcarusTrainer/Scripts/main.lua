@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.5.1"
+local VERSION = "0.5.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -51,7 +51,7 @@ local S = {
     espCave = true, espPoint = true, espShip = true, espItem = true, espCorpse = false,
     liveRange = 150, oreRange = 300, deepRange = 1500, poiRange = 800, itemRange = 60,
     espMax = 60, oreMax = 40, espDist = true, espDots = true, espLevel = true, espHealth = 1, hpBar = 1, npcBones = true, plrBones = true, boneRange = 60, boneMax = 6, boneThick = 1.5,
-    weakSpots = true, weakRange = 50, atkTimer = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
+    weakSpots = true, weakRange = 50, atkTimer = true, atkRing = true, atkRange = 40, movePred = true, moveRange = 100, moveSec = 2, shotPath = true, shotAlways = false, npcBox = true, plrBox = true, plrLine = false,
     boxRange = 80, boxFps = 60, textSize = 11, espFps = 0, textOut = 0, textBg = false, textBgA = 60,
     -- info
     infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSize = 12, infoBg = 80,
@@ -688,7 +688,7 @@ function UI.build()
     UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
     UI.coordLabel = nil
     UI.hud, UI.canvasW, UI.mk, UI.measKey = nil, nil, nil, nil
-    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel = nil, nil, nil, nil
+    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel, UI.atkL = nil, nil, nil, nil, nil
     UI.allText, UI.bgBrush, UI.textKey = {}, nil, nil
     UI.cleanRoot(root)
     UI.textSize = nil
@@ -750,6 +750,7 @@ function UI.hideWorld()
     for _, b in ipairs(UI.bars or {}) do pcall(hideEl, b[1]); pcall(hideEl, b[2]) end
     for _, m in ipairs({ UI.fcYou or false, UI.fcStart or false }) do if m then pcall(hideEl, m.l); pcall(hideEl, m.d) end end
     if UI.shotLabel then pcall(hideEl, UI.shotLabel) end
+    for _, l in ipairs(UI.atkL or {}) do pcall(hideEl, l) end
 end
 
 local pendingToast = nil
@@ -1078,6 +1079,7 @@ end
 function ESP.forget()                                           -- world or pawn change: no game calls in here
     for _, s in ipairs(ESP.SRC) do s.out, s.next, s.n, s.cost = nil, nil, nil, nil end
     ESP.list, ESP.count, ESP.J, ESP.tames, ESP.nextMerge, ESP.nextSearch, ESP.target = {}, 0, nil, {}, 0, 0, nil
+    ESP.npcs, ESP.atkList = {}, {}
 end
 
 function ESP.step(pc, pawn, now)
@@ -1549,7 +1551,8 @@ function ESP.draw(now)
     local used = 0
     ESP.frame = (ESP.frame or 0) + 1
     ESP.bn = 0
-    local n = { bones = 0, weak = 0, atk = 0, move = 0 }
+    local n = { bones = 0, weak = 0, move = 0 }
+    ESP.attackScan(now)
     local boxFrame = S.boxFps == 0 or now >= (ESP.nextBox or 0)
     if boxFrame then ESP.nextBox = now + (S.boxFps > 0 and 1 / S.boxFps or 0) - 0.0005; ESP.ln = 0 end
     if S.esp and Cam.ok then
@@ -1570,7 +1573,6 @@ function ESP.draw(now)
                     local isPlr = e.kind.id == "player"
                     if e.actor and (S.espHealth > 0 or S.hpBar > 0) then ESP.hpTick(e, now) end
                     if e.actor and e.npc then
-                        if S.atkTimer and dist <= S.atkRange and e.kind.id == "creature" and n.atk < 6 then n.atk = n.atk + 1; ESP.attackTick(e, now) else e.atk = nil end
                         if S.movePred and dist <= S.moveRange and n.move < 8 then
                             n.move = n.move + 1; ESP.moveTick(e, now)
                             if boxFrame then ESP.moveDraw(e) end
@@ -1616,6 +1618,66 @@ function ESP.draw(now)
     end
 end
 ESP.extra = {}                            -- other things made of lines, drawn with every box frame
+
+-- Attacks. Up to 0.5.1 they were read for creatures on the screen only and shown as a few letters
+-- at the end of the name, in the red a hunting creature has anyway: nothing to notice in a fight.
+-- Now the 6 nearest creatures are read wherever they are, with a mark of their own in the world.
+function ESP.attackScan(now)
+    local near = {}
+    for _, e in ipairs(ESP.npcs or {}) do
+        local use = false
+        if S.atkTimer and S.esp and S.espCreature and Cam.ok and e.kind == ESP.K.creature and e.actor and e.d <= S.atkRange * 100 + 1000 and valid(e.actor) and not UI.dying(e.actor) then
+            local x, y, z = actorLoc(e.actor)
+            if x then
+                e.x, e.y, e.z = x, y, z + (e.lift or 0)
+                e.ad = vlen(e.x - Cam.x, e.y - Cam.y, e.z - Cam.z) / 100
+                use = e.ad <= S.atkRange
+            end
+        end
+        if use then near[#near + 1] = e else e.atk, e.hitAt = nil, nil end
+    end
+    table.sort(near, function(a, b) return a.ad < b.ad end)
+    ESP.atkList = {}
+    for i, e in ipairs(near) do
+        if i <= 6 then
+            ESP.attackTick(e, now)
+            if e.atk then ESP.atkList[#ESP.atkList + 1] = e end
+        else e.atk, e.hitAt = nil, nil end
+    end
+end
+ESP.WARN = hx("#ffa02e")
+function ESP.attackDraw(now)
+    local used = 0
+    UI.atkL = UI.atkL or {}
+    if S.esp and S.atkTimer and S.atkRing then
+        for _, e in ipairs(ESP.atkList or {}) do
+            local left = e.hitAt and e.hitAt > now and e.hitAt - now or nil
+            local col = e.hunts and ESP.HUNT or ESP.WARN         -- red = it is after you
+            -- ring on the ground, closes in until the hit; its size is time, not reach
+            local r = (e.rad or 60) + (left and math.min(left, 1.5) * 160 or 0)
+            local gz = e.z - (e.hh or 60) * 0.95
+            local px, py
+            for i = 0, 20 do
+                local x, y = Cam.project(e.x + r * math.cos(i * math.pi / 10), e.y + r * math.sin(i * math.pi / 10), gz)
+                if x and px then ESP.line(px, py, x, y, col, 3) end
+                px, py = x, y
+            end
+            local sx, sy, _, off = Cam.pin(e.x, e.y, e.z, 70)
+            if not off then                                      -- under the feet, unless they are below the screen
+                local gx, gy = Cam.project(e.x, e.y, gz)
+                if gx and gy > sy and gy < Cam.h / Cam.scale - 70 then sx, sy = gx, gy + 34 end
+            end
+            used = used + 1
+            local l = UI.atkL[used]
+            if not l then l = newLabel(20, 0.5, Z.label); UI.atkL[used] = l end
+            local t = left and string.format("HIT %.1f", left) or "ATTACK"
+            setLabel(l, off and e.name .. "  " .. t or t, col, sx, sy)
+            logOnce("atkShown" .. tostring(off) .. tostring(e.cn), "attack shown: %s at %.0f m, %s, %s", tostring(e.cn), e.ad, off and "at the screen edge" or "on the creature", t)
+        end
+    end
+    for i = used + 1, #UI.atkL do hideEl(UI.atkL[i]) end
+end
+ESP.extra[1] = ESP.attackDraw
 
 -- screen position; off screen or behind you = pinned to the edge, second value true
 function Cam.pin(x, y, z, m)
@@ -3406,10 +3468,6 @@ local function cardsFor(id)
         }
     elseif id == "combat" then
         return {
-            { title = "HEAD", items = {
-                { t = "toggle", k = "weakSpots", label = "Red circle on the head (weak spot)" },
-                { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
-            } },
             { title = "AIM ASSIST", items = {
                 { t = "toggle", k = "aimOn", label = "Aim at creatures while the key is held" },
                 { t = "seg", k = "aimPart", label = "Aim at", cols = 2, opts = { { 1, "Body" }, { 2, "Head" } } },
@@ -3420,10 +3478,9 @@ local function cardsFor(id)
                 { t = "toggle", k = "aimLead", label = "Lead and drop (measured weapons)" },
                 { t = "text", text = function() return "Key: " .. M.keyLabel(S.key_aim) .. " (change it in Keybinds). 0% = instant." end },
             } },
-            { title = "ATTACK TIMER", items = {
-                { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
-                { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
-                { t = "text", text = "ATTACK without a time = hit moment not found." },
+            { title = "HEAD", items = {
+                { t = "toggle", k = "weakSpots", label = "Red circle on the head (weak spot)" },
+                { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
             } },
             { title = "BOW", items = {
                 { t = "slider", k = "drawSpeed", label = "Draw faster (your side)", min = 1, max = 5, step = 0.5, fmt = "x%.1f" },
@@ -3433,6 +3490,12 @@ local function cardsFor(id)
                 { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
                 { t = "seg", k = "shotAlways", label = "Show", cols = 2, opts = { { false, "While aiming" }, { true, "Weapon in hand" } } },
                 { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
+            } },
+            { title = "ATTACK TIMER", items = {
+                { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
+                { t = "toggle", k = "atkRing", label = "Ring and countdown on the creature" },
+                { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
+                { t = "text", text = "The ring closes in until the hit. Red = after you, orange = not. Its size is not the reach. ATTACK = no time known." },
             } },
             { title = "CREATURE MOVEMENT", items = {
                 { t = "toggle", k = "movePred", label = "Line to where it will be" },
@@ -3917,7 +3980,7 @@ local function renderMenu(now)
     end
     if G.drag then G.wx, G.wy = Mouse.x - G.drag.dx, Mouse.y - G.drag.dy end
     local k = S.menuSize / 13
-    local W, Hmax, side, head, foot = 960 * k, 820 * k, 184 * k, 74 * k, 34 * k
+    local W, Hmax, side, head, foot = 960 * k, 850 * k, 184 * k, 74 * k, 34 * k
     if not G.wx then G.wx, G.wy = 80, 80 end
     local tabId = TABS[M.tab].id
     local cards, wantH = nil, Hmax
@@ -3928,6 +3991,7 @@ local function renderMenu(now)
             local i = (col[1] <= col[2]) and 1 or 2
             col[i] = col[i] + cardHeight(c) * k + 14 * k
         end
+        M.fullH = (head + math.max(col[1], col[2]) + foot) / k + 32       -- must stay below 850, else cards run into the footer
         wantH = clamp(head + 16 * k + math.max(col[1], col[2]) + foot + 16 * k, (92 + #TABS * 46 + 70) * k, Hmax)
     end
     local H = M.tween("winH", wantH, 16)
@@ -4414,7 +4478,7 @@ function UI.onMapChange(why)
     M.open, M.closeT, M.click, M.capture, M.prevCursor = false, nil, false, nil, false
     UI.ready = false
     UI.host, UI.tree, UI.root, UI.canvas, UI.toast, UI.coordLabel, UI.hud = nil, nil, nil, nil, nil, nil, nil
-    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel = nil, nil, nil, nil
+    UI.bars, UI.fcYou, UI.fcStart, UI.shotLabel, UI.atkL = nil, nil, nil, nil, nil
     UI.allText, UI.bgBrush, UI.textKey, UI.canvasW, UI.mk, UI.measKey = {}, nil, nil, nil, nil, nil
     UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
     GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
