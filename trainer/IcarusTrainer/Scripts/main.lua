@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.8.0"
+local VERSION = "0.9.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,6 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
+    ammoOn = false, ammoClient = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
@@ -103,6 +104,8 @@ local BINDABLE = {
     { id = "reach",       name = "Interact reach",      kind = "num", neutral = 1.0, fmt = "x%.2f" },
     { id = "noOver",      name = "No overweight slowdown", kind = "bool" },
     { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
+    { id = "ammoOn",      name = "Unlimited ammo",      kind = "bool" },
+    { id = "wallShot",    name = "Shots through walls", kind = "bool" },
     { id = "mineOn",      name = "Ore miner",           kind = "bool" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
@@ -1052,9 +1055,9 @@ end
 
 -- every = seconds between two searches of the class; on = settings that need it; range = read further only inside it
 ESP.SRC = {
-    { cls = "IcarusPawn",            every = 2,  read = "worm",   on = { "espCreature", "cardOn", "aimOn" }, range = "liveRange" },
-    { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn", "aimOn" }, comp = true },
-    { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn", "aimOn" }, range = "liveRange" },
+    { cls = "IcarusPawn",            every = 2,  read = "worm",   on = { "espCreature", "cardOn", "aimOn", "wallShot" }, range = "liveRange" },
+    { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn", "aimOn", "wallShot" }, comp = true },
+    { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn", "aimOn", "wallShot" }, range = "liveRange" },
     { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
     { cls = "VoxelResource",         every = 8,  read = "voxel",  on = { "espOre", "espExotic", "mineOn" }, range = "oreRange" },
     { cls = "ResourceDeposit",       every = 15, read = "deposit",on = { "espDeep", "espExotic" }, range = "deepRange" },
@@ -1072,7 +1075,7 @@ ESP.SRC = {
     { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
 }
 function ESP.wanted(src)
-    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn" or k == "mineOn") then return true end end
+    for _, k in ipairs(src.on) do if S[k] and (S.esp or k == "cardOn" or k == "aimOn" or k == "wallShot" or k == "mineOn") then return true end end
     return false
 end
 function ESP.restart()                                          -- a setting changed: search again soon
@@ -2867,7 +2870,7 @@ function SHOT.draw2(c)
     if want > p then c.ChargePower = want; D.w = tonumber(c.ChargePower) else D.w = p end
 end
 function SHOT.tick(pc, pawn, now)
-    if not (S.shotPath or (S.aimOn and S.aimLead) or S.drawSpeed > 1) then if SHOT.item then SHOT.forget() end return end
+    if not (S.shotPath or (S.aimOn and S.aimLead) or S.drawSpeed > 1 or S.wallShot) then if SHOT.item then SHOT.forget() end return end
     local c = SHOT.weapon(pawn, now)
     if not c then SHOT.pts = nil; return end
     local charged = className(c):lower():find("charge") ~= nil
@@ -2918,6 +2921,7 @@ function SHOT.learn(q)
     end
     if not best or not q.force then return false end
     local known = SHOT.load()[SHOT.name]
+    if UI.GUN.A and UI.GUN.A.force and (UI.GUN.A.now ~= UI.GUN.A.force or UI.GUN.A.slow or UI.GUN.A.seek) then return true end      -- changed speed: no measurement
     if S.drawSpeed > 1 and known then                            -- the server may have fired it with less power: never a new measurement
         log("bow draw: arrow left with %.0f cm/s, expected %.0f", best.sp, q.force * known.k)
         return true
@@ -2974,16 +2978,17 @@ ESP.extra[#ESP.extra + 1] = SHOT.draw
 -- the actor comes from the creature list (dropped on every world change) and is checked each frame.
 ------------------------------------------------------------------------------
 UI.AIM = { next = 0 }
-function UI.AIM.point(e)
+function UI.AIM.point(e, part)
     local a = e.actor
+    part = part or S.aimPart
     if e.worm then                                               -- head, or the middle between ground and head
         local hx, hy, hz = ESP.wormHead(a, e)
-        if hx and S.aimPart >= 2 then return hx, hy, hz end
+        if hx and part >= 2 then return hx, hy, hz end
         local x, y, z = actorLoc(a)
         if hx and x then return (x + hx) * 0.5, (y + hy) * 0.5, (z + hz) * 0.5 end
         return x, y, z and z + e.lift
     end
-    if S.aimPart >= 2 then                                       -- 3 = "weak spot" of older settings files
+    if part >= 2 then                                            -- 3 = "weak spot" of older settings files
         local c = UI.sub(a, ESP.weakNames(a, e.cn)[1] or "")
         local okc, lc = pcall(function() return c and c:K2_GetComponentLocation() end)
         if okc and lc and lc.X then return lc.X, lc.Y, lc.Z end
@@ -3004,7 +3009,7 @@ function UI.AIM.point(e)
     return actorLoc(a)
 end
 function UI.AIM.ok(e) return e.npc and e.beast and e.kind == ESP.K.creature and e.actor and valid(e.actor) and not UI.dying(e.actor) end
-function UI.AIM.pick(pawn)
+function UI.AIM.pick(pawn, through)                               -- through: walls don't matter
     local c = {}
     for _, e in ipairs(ESP.npcs or {}) do
         if e.beast and e.kind == ESP.K.creature and e.d <= S.aimRange * 100 + 1000 and UI.AIM.ok(e) then
@@ -3022,7 +3027,7 @@ function UI.AIM.pick(pawn)
     table.sort(c, function(a, b) return a.s < b.s end)
     for i = 1, math.min(3, #c) do                                -- at most three traces per search
         local t = c[i]
-        if not S.aimWalls then return t.e end
+        if through or not S.aimWalls then return t.e end
         local h = FC.trace(pawn, { X = Cam.x + Cam.fx * 60, Y = Cam.y + Cam.fy * 60, Z = Cam.z + Cam.fz * 60 }, { X = t.x, Y = t.y, Z = t.z })
         if not h or vlen(h.x - t.x, h.y - t.y, h.z - t.z) < 200 then return t.e end      -- nothing, or the creature itself
     end
@@ -3177,7 +3182,8 @@ end
 local TABS = {
     { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
-    { id = "combat",   name = "Combat",     title = "Head, aim, bow, attack timer and prediction" },
+    { id = "combat",   name = "Combat",     title = "Head, aim, attack timer and prediction" },
+    { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, bow and shot path" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
@@ -3283,6 +3289,199 @@ local function inRect(x, y, rx, ry, rw, rh) return x >= rx and x <= rx + rw and 
 local function hov(x, y, w, h) return inRect(Mouse.x, Mouse.y, x, y, w, h) end
 
 local toggleMenu, switchTab
+
+------------------------------------------------------------------------------
+-- Weapons: unlimited ammo, faster and stronger shots, shots through walls (UI.GUN).
+-- Every firearm part of the held weapon has its own copy of the weapon data (FirearmData). Only plain fields of
+-- that copy are changed: bUnlimitedAmmo, LaunchForce, DamageMultiplier. The host counts ammo, spawns the
+-- projectile and calculates the damage, so all of it is for host / solo; ammo has a test switch for clients.
+------------------------------------------------------------------------------
+UI.GUN = { next = 0, SLOW = 10000 }
+function UI.GUN.parts(me)
+    local it
+    pcall(function() it = me:GetFocusedItemActor() end)
+    if not valid(it) then return nil end
+    local ok, arr = pcall(function() return it:K2_GetComponentsByClass(lib("/Script/Icarus.ActionableBehaviour")) end)
+    local L = {}
+    for _, c in ipairs(ok and toList(arr) or {}) do
+        if valid(c) then
+            local cn = className(c)
+            local low = cn:lower()
+            if low:find("behaviour_firearm") and not low:find("cosmetic") then
+                L[#L + 1] = c
+                if low:find("ammocontroller") then L.ammo = c elseif low:find("firecontroller") then L.fire = c
+                elseif cn == "BP_ActionableBehaviour_Firearm_C" then L.ammo, L.fire, L.old = c, c, true end
+            end
+        end
+    end
+    if #L == 0 then return nil end
+    return L, className(it), addr(it)
+end
+function UI.GUN.write(L, unl, force, dmg)                        -- nil = leave alone; returns the number of changes
+    local n = 0
+    for _, c in ipairs(L) do
+        pcall(function()
+            local d = c.FirearmData
+            if unl ~= nil and UI.yes(d.bUnlimitedAmmo) ~= unl then d.bUnlimitedAmmo = unl; n = n + 1 end
+            if force and tonumber(d.LaunchForce) ~= force then d.LaunchForce = force; n = n + 1 end
+            if dmg and math.abs((tonumber(d.DamageMultiplier) or 0) - dmg) > 0.001 then d.DamageMultiplier = dmg; n = n + 1 end
+        end)
+    end
+    return n
+end
+-- the weapon in the hand gets its own values back (switched off, trainer reload)
+function UI.GUN.restore(me)
+    local A = UI.GUN.A
+    UI.GUN.A, UI.GUN.T = nil, nil
+    if not A or not me then return end
+    local L, _, key = UI.GUN.parts(me)
+    if L and key == A.key then UI.GUN.write(L, A.unl, A.force, A.dmg); SHOT.known = nil end
+end
+function UI.GUN.tick(me, now)
+    local U = UI.GUN
+    local auth = hasAuth(me)
+    local ammo = S.ammoOn and (auth or S.ammoClient)
+    local boost = auth and (S.gunSpeed > 1 or S.gunDmg > 1 or S.wallShot)
+    U.auth = auth
+    if not ammo and not boost then if U.A then U.restore(me) end U.why = nil; return end
+    if auth and S.wallShot then U.catch(me, now) end
+    if now < U.next then return end
+    U.next = now + 0.1
+    local L, name, key = U.parts(me)
+    U.why = not L and "Take a firearm or bow in your hand." or nil
+    if not L then U.A, U.T = nil, nil; return end
+    local A = U.A
+    if not A or A.key ~= key then
+        A = { key = key, tries = 0 }
+        pcall(function()
+            local d = L[1].FirearmData
+            A.unl, A.force, A.dmg, A.cap = UI.yes(d.bUnlimitedAmmo), tonumber(d.LaunchForce), tonumber(d.DamageMultiplier), tonumber(d.AmmoCapacity)
+        end)
+        U.A = A
+        logOnce("gun" .. name .. tostring(auth), "weapon: %s, %d parts, force %s, damage x%s, magazine %s, %s", name, #L, tostring(A.force), tostring(A.dmg), tostring(A.cap), auth and "host" or "client")
+    end
+    local force, slow = A.force, false
+    if force and auth then
+        force = math.floor(force * S.gunSpeed + 0.5)
+        U.T = S.wallShot and U.target(me) or nil
+        -- a bullet crosses 28 m in one frame: with a target it starts slowly, so that it can be caught
+        local d = SHOT.load()[name]
+        if U.T and d and d.k * A.force > U.SLOW * 1.2 then force, slow = math.max(1, math.floor(U.SLOW / d.k)), true end
+        U.unknown = S.wallShot and not d
+    end
+    if force ~= A.now then A.now = force; SHOT.known = nil end   -- the shot path starts again with the new force
+    A.slow = slow
+    U.write(L, ammo or A.unl, auth and force or nil, auth and A.dmg and A.dmg * math.max(1, S.gunDmg) or nil)
+    if ammo then U.ammo(L, A, name, auth, now) end
+end
+-- does the switch work? If the magazine still shrinks, the host puts the round back
+function UI.GUN.ammo(L, A, name, auth, now)
+    local n, t
+    pcall(function() n = tonumber(L.ammo.LocalCurrentAmmo) end)
+    pcall(function() t = tonumber(L.old and L.fire.FireTime or L.fire.LastFireTime) end)
+    if t and A.t and t ~= A.t then A.see = now + 0.5 end
+    A.t = t or A.t
+    if A.check and now >= A.check.at then
+        if n and n >= A.check.n then A.tries = 0; logOnce("ammoFill" .. name, "ammo: %s refilled to %d", name, n) end
+        A.check = nil
+    end
+    if n and A.n and n < A.n then
+        logOnce("ammoDown" .. name .. tostring(auth) .. A.tries, "ammo: %s magazine %d -> %d although unlimited", name, A.n, n)
+        A.see = nil
+        if auth and not L.old and n >= 1 and A.tries < 3 then
+            if A.check then return end
+            local want = A.n
+            local ok, err = pcall(function() L.ammo:SetCurrentAmmoCount(want) end)
+            if not ok then log("ammo: refill failed: %s", tostring(err)); A.tries = 3
+            else A.tries, A.check = A.tries + 1, { n = want, at = now + 0.4 }; return end
+        end
+    elseif A.see and now >= A.see then
+        A.see = nil
+        logOnce("ammoOk" .. name .. tostring(auth), "ammo: %s fired, magazine still %s", name, tostring(n))
+    end
+    A.n = n or A.n
+end
+-- the creature nearest to the crosshair, walls don't matter
+function UI.GUN.target(me)
+    if S.freecam or not Cam.ok then return nil end
+    local e = UI.AIM.pick(me, true)
+    return e and { key = e.key, name = e.name } or nil
+end
+-- a shot was fired: put the projectile right in front of the head and let it fly on from there. The hit, the
+-- damage and the headshot are then the game's own.
+function UI.GUN.catch(me, now)
+    local U = UI.GUN
+    local A, T = U.A, U.T
+    if not A then return end
+    local c = SHOT.weapon(me, now)
+    if not c then return end
+    local lf = className(c):lower():find("firecontroller") and tonumber(c.LastFireTime) or tonumber(c.FireTime)
+    if lf and A.lf and lf ~= A.lf and T and not U.unknown then A.seek, A.seen, A.T = now + 0.5, {}, T end
+    A.lf = lf or A.lf
+    if U.proof and now >= U.proof.at then
+        local p = U.proof
+        U.proof = nil
+        for _, e in ipairs(ESP.npcs or {}) do if e.key == p.key then
+            local h
+            if valid(e.actor) then pcall(function() h = tonumber(UI.sub(e.actor, "ActorState").Health) end) end
+            log("wall shot: %s at %.0f m, health %s -> %s", p.name, p.d, tostring(p.hp), tostring(h))
+        end end
+    end
+    if not A.seek then return end
+    if now > A.seek then
+        if not next(A.seen) then logOnce("wallMiss" .. tostring(SHOT.name), "wall shot: %s fired, projectile not found", tostring(SHOT.name)) end
+        A.seek = nil; return
+    end
+    local e
+    for _, n in ipairs(ESP.npcs or {}) do if n.key == A.T.key then e = n; break end end
+    if not e or not UI.AIM.ok(e) then A.seek = nil; return end
+    local mx, my, mz = actorLoc(me)
+    local ax, ay = actorLoc(e.actor)
+    local hx, hy, hz = UI.AIM.point(e, 2)
+    if not mx or not ax or not hx then return end
+    for _, p in ipairs(FindAllOf("IcarusProjectileComponent") or {}) do
+        local k = valid(p) and addr(p)
+        if k and not A.seen[k] then
+            local ok, err = pcall(function()
+                local v = p.Velocity
+                local sp = vlen(v.X, v.Y, v.Z)
+                if sp < 300 then return end
+                local o = p:GetOwner()
+                if not valid(o) then return end
+                local x, y, z = actorLoc(o)
+                if not x or vlen(x - mx, y - my, z - mz) > 2500 then return end
+                local who, _, b = nil, nil, nil
+                pcall(function() b = toList(o:K2_GetComponentsByClass(lib("/Script/Icarus.BallisticComponent")))[1]; who = UI.sub(b, "FiringPlayer") end)
+                if who and addr(who) ~= addr(me) then return end      -- a friend's shot
+                if not who and (v.X * Cam.fx + v.Y * Cam.fy + v.Z * Cam.fz) / sp < 0.9 then return end
+                -- in front of the face: from the body to the head and 70 cm on, so no own body part is in between
+                local fx, fy = hx - ax, hy - ay
+                local fl = vlen(fx, fy, 0)
+                if fl < 15 then fx, fy = mx - hx, my - hy; fl = math.max(1, vlen(fx, fy, 0)) end
+                fx, fy = fx / fl, fy / fl
+                local fast = math.max(sp, 6000)
+                p.Velocity = { X = -fx * fast, Y = -fy * fast, Z = 0 }
+                o:K2_SetActorLocation({ X = hx + fx * 70, Y = hy + fy * 70, Z = hz }, false, {}, true)
+                A.seen[k] = true
+                if not U.proof then
+                    local hp
+                    pcall(function() hp = tonumber(UI.sub(e.actor, "ActorState").Health) end)
+                    U.proof = { key = e.key, name = e.name, d = vlen(hx - mx, hy - my, hz - mz) / 100, hp = hp, at = now + 0.6 }
+                end
+            end)
+            if not ok then A.seen[k] = true; logOnce("wallErr", "wall shot: failed: %s", tostring(err)) end
+        end
+    end
+end
+function UI.GUN.text()
+    local U = UI.GUN
+    if not (S.ammoOn or S.gunSpeed > 1 or S.gunDmg > 1 or S.wallShot) then return "Everything is off." end
+    if U.auth == false then return S.ammoOn and S.ammoClient and "Client: only the ammo test is active." or "Client: the host decides about ammo, speed and damage." end
+    if U.why then return U.why end
+    local t = U.A and U.A.n and "Magazine: " .. U.A.n .. ". " or ""
+    if S.wallShot then t = t .. (U.unknown and "Fire this weapon once to measure it." or U.T and "Target: " .. U.T.name or "No creature near the crosshair.") end
+    return t ~= "" and t or "Active."
+end
 
 ------------------------------------------------------------------------------
 -- Currencies of the orbital exchange: a list in the player's own save, Profile.json. The game reads the
@@ -3822,15 +4021,6 @@ local function cardsFor(id)
                 { t = "toggle", k = "weakSpots", label = "Red circle on the head (weak spot)" },
                 { t = "slider", k = "weakRange", label = "Range", min = 10, max = 150, step = 5, fmt = "%d m" },
             } },
-            { title = "BOW", items = {
-                { t = "slider", k = "drawSpeed", label = "Draw faster (your side)", min = 1, max = 5, step = 0.5, fmt = "x%.1f" },
-                { t = "text", text = "As a client the server may fire a weaker arrow." },
-            } },
-            { title = "SHOT PATH", items = {
-                { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
-                { t = "seg", k = "shotAlways", label = "Show", cols = 2, opts = { { false, "While aiming" }, { true, "Weapon in hand" } } },
-                { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
-            } },
             { title = "ATTACK TIMER", items = {
                 { t = "toggle", k = "atkTimer", label = "Time until the attack hits" },
                 { t = "toggle", k = "atkRing", label = "Ring and countdown on the creature" },
@@ -3903,6 +4093,31 @@ local function cardsFor(id)
             { title = "BACKPACK", items = {
                 { t = "seg", k = "sortBy", label = "Sort by", cols = 4, opts = { { 0, "Type" }, { 1, "Weight" }, { 2, "Amount" }, { 3, "Name" } } },
                 { t = "button", label = "Sort backpack", fn = function() withPawn(PM.sort) end },
+            } },
+        }
+    elseif id == "weapon" then
+        return {
+            { title = "AMMO AND BULLETS (HOST / SOLO)", items = {
+                { t = "toggle", k = "ammoOn", label = "Unlimited ammo" },
+                { t = "toggle", k = "ammoClient", label = "Try ammo as a client too (test)" },
+                { t = "slider", k = "gunSpeed", label = "Bullet / arrow speed", min = 1, max = 5, step = 0.5, fmt = "x%.1f", host = true },
+                { t = "slider", k = "gunDmg", label = "Bullet / arrow damage", min = 1, max = 20, step = 1, fmt = "x%d", host = true },
+                { t = "text", text = UI.GUN.text },
+            } },
+            { title = "THROUGH WALLS (HOST / SOLO)", items = {
+                { t = "toggle", k = "wallShot", label = "Shots go to the head, through walls", host = true },
+                { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
+                { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
+                { t = "text", text = "Takes the creature nearest to the crosshair. Never players, tames or mounts. Angle and range are the same as for the aim assist." },
+            } },
+            { title = "BOW", items = {
+                { t = "slider", k = "drawSpeed", label = "Draw faster (your side)", min = 1, max = 5, step = 0.5, fmt = "x%.1f" },
+                { t = "text", text = "As a client the server may fire a weaker arrow." },
+            } },
+            { title = "SHOT PATH", items = {
+                { t = "toggle", k = "shotPath", label = "Arrow / bullet path" },
+                { t = "seg", k = "shotAlways", label = "Show", cols = 2, opts = { { false, "While aiming" }, { true, "Weapon in hand" } } },
+                { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
             } },
         }
     elseif id == "boost" then
@@ -4813,6 +5028,7 @@ function UI.onMapChange(why)
     UI.AIM.key, UI.AIM.next = nil, 0
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
+    UI.GUN.A, UI.GUN.T, UI.GUN.proof, UI.GUN.next = nil, nil, nil, 0
     VIS.forget()
     HUD.reset()
     HUD.logged, HUD.clock, HUD.box = nil, nil, nil
@@ -4962,6 +5178,7 @@ local function gameTick()
     UI.timed("measure", UI.measure, pc)
     UI.timed("freecam", FC.tick, pc, pawn, now)
     UI.timed("aim", UI.AIM.tick, pc, pawn, now)
+    UI.timed("weapon", UI.GUN.tick, me, now)
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)
@@ -5040,6 +5257,7 @@ reloadTrainer = function()
     if pc and pawn then pcall(FC.stop, pc, pawn) end
     if pawn then pcall(PM.restore, pawn) end
     local me = ESP.mount and session.charOk() and session.char or pawn
+    if me then pcall(UI.GUN.restore, me) end
     if me and me ~= pawn then pcall(PM.restore, me) end
     VIS.fcam = nil                                               -- destroyed with the freecam above
     if pc and me then pcall(VIS.restore, pc, me) end

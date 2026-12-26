@@ -605,6 +605,47 @@ do
     S.mineOn, S.mineHitOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; E.inHand = hand; bag.CurrentWeight = w0; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined, E.iron.VoxelState.MinedSpheres = 0, {}; E.tick(200)
 end
 
+-- weapons ---------------------------------------------------------------------------
+do
+    local S, F, A = T.S, E.gunFire, E.gunAmmo
+    local fd, ad = F.FirearmData, A.FirearmData
+    local function shoot(keep) F.LastFireTime = F.LastFireTime + 1; if not (keep and ad.bUnlimitedAmmo) then A.LocalCurrentAmmo = A.LocalCurrentAmmo - 1 end end
+    E.AUTH = true; E.inHand = E.gun; S.ammoOn = true; E.tick(10)
+    check(fd.bUnlimitedAmmo and ad.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "ammo switch")
+    shoot(true); E.tick(20); check(E.logHas("ammo: BP_SkeletalItem_Rifle_C fired, magazine still 5"), "no proof in the log"); check(not A.fills, "refilled for nothing")
+    shoot(); E.tick(20); check(A.LocalCurrentAmmo == 5 and A.fills == 1, "magazine not refilled as host")
+    S.gunSpeed, S.gunDmg = 2, 10; E.tick(5); check(fd.LaunchForce == 1200 and math.abs(fd.DamageMultiplier - 15) < 0.01, "speed / damage: " .. fd.LaunchForce)
+    E.tick(50); check(fd.LaunchForce == 1200 and math.abs(fd.DamageMultiplier - 15) < 0.01, "multiplied twice")
+    S.ammoOn, S.gunSpeed, S.gunDmg = false, 1, 1; E.tick(5); check(not fd.bUnlimitedAmmo and not ad.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "not given back")
+    -- as a client: nothing, only the ammo test switch
+    E.AUTH = false; S.ammoOn, S.gunSpeed, S.gunDmg, S.wallShot = true, 3, 5, true; E.tick(10); check(not fd.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "changed as a client")
+    S.ammoClient = true; E.tick(10); check(fd.bUnlimitedAmmo and fd.LaunchForce == 600 and fd.DamageMultiplier == 1.5, "client test"); local fills = A.fills
+    shoot(); E.tick(20); check(A.fills == fills and E.logHas("magazine 5 %-> 4 although unlimited"), "a client must not refill")
+    S.ammoOn, S.ammoClient, S.gunSpeed, S.gunDmg, S.wallShot = false, false, 1, 1, false; E.tick(10); check(not fd.bUnlimitedAmmo, "client: not given back")
+    -- through walls
+    E.AUTH = true; A.LocalCurrentAmmo = 5; E.wall = 1000; S.wallShot, S.aimCone, S.aimRange = true, 40, 100; E.tick(60)
+    local all = E.byClass.IcarusNPCCharacter; E.byClass.IcarusNPCCharacter = { E.wolf }; E.tick(100)
+    check(fd.LaunchForce == 600, "unknown weapon slowed down")
+    local shot
+    local function fire(x, who)
+        shot = E.actor("BP_Bullet_C", x, 0, 40); shot.K2_SetActorLocation = function(self, l) self.loc = E.vec(l.X, l.Y, l.Z); return true end
+        shot.K2_GetComponentsByClass = function() return E.arr({ E.U({ FiringPlayer = who }, "BP_BallisticBehaviour_Base_C") }) end
+        shot.mv = E.U({ Velocity = E.vec(fd.LaunchForce * 285, 0, 0), ProjectileGravityScale = 1, GetOwner = function() return shot end }, "IcarusProjectileComponent")
+        E.byClass.IcarusProjectileComponent = { shot.mv }; F.LastFireTime = F.LastFireTime + 1
+    end
+    fire(300, E.me); E.tick(20); check(shot.loc.X == 300 and E.logHas("Rifle_C force 600%.0 %-> 171000"), "first shot has to be a measurement")
+    E.byClass.IcarusProjectileComponent = nil; E.tick(10); check(fd.LaunchForce == 35, "bullet not slowed for the catch: " .. fd.LaunchForce)
+    fire(300, E.friend); E.tick(5); check(shot.loc.X == 300, "a friend's bullet was moved")
+    E.tick(20); fire(300, E.me); E.tick(3)
+    local h = E.wolf.CriticalArea_Head:K2_GetComponentLocation(); local d = math.sqrt((shot.loc.X - h.X) ^ 2 + (shot.loc.Y - h.Y) ^ 2 + (shot.loc.Z - h.Z) ^ 2); local v = shot.mv.Velocity
+    check(near(d, 70, 1), "not in front of the head: " .. d); check(v.X * (h.X - shot.loc.X) + v.Y * (h.Y - shot.loc.Y) > 0 and near(math.sqrt(v.X ^ 2 + v.Y ^ 2), 9975, 50), "does not fly to the head")
+    local at = shot.loc; E.tick(20); check(shot.loc == at, "moved more than once"); check(E.logHas("wall shot: Conifer Wolf at %d+ m, health"), "no proof in the log")
+    E.byClass.IcarusProjectileComponent = nil
+    E.byClass.IcarusNPCCharacter = { E.moa }; E.tick(100); check(fd.LaunchForce == 600, "slow without a target, or a mount is a target")
+    S.wallShot = false; E.tick(10); check(fd.LaunchForce == 600, "force not given back")
+    E.byClass.IcarusNPCCharacter = all; E.wall = nil; E.inHand = nil; S.aimCone, S.aimRange = 12, 80; E.tick(100)
+end
+
 -- currencies ------------------------------------------------------------------------
 do
     local C, S = T.UI.CUR, T.S
@@ -676,7 +717,7 @@ do
     local seen = 0
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
         E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
-        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
+        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
             menu(tab); T.M.fullH = 0; E.tick(5); check(T.M.fullH <= 850, tab .. ": cards run into the footer, " .. T.M.fullH)
             local b, win, z = boxes(), T.M.win, nil
             for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end

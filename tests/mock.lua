@@ -167,6 +167,13 @@ function E.setup()
     -- bow in the hand
     E.bow = actor("BP_SkeletalItem_Longbow_C", 0, 0, 0)
     E.fire = U({ LastFireTime = 0, ChargePower = 0, GetLaunchForce = function(self) return 50 + 50 * self.ChargePower end }, "BP_ActionableBehaviour_FireArm_FireController_Charge_C")
+    -- rifle: fire and ammo controller, each with its own copy of the weapon data
+    local function data() return { bUnlimitedAmmo = false, LaunchForce = 600, DamageMultiplier = 1.5, AmmoCapacity = 5 } end
+    E.gunFire = U({ LastFireTime = 0, FirearmData = data() }, "BP_ActionableBehaviour_FireArm_FireController_SemiAuto_C")
+    E.gunFire.GetLaunchForce = function(self) return self.FirearmData.LaunchForce end
+    E.gunAmmo = U({ LocalCurrentAmmo = 5, FirearmData = data(), SetCurrentAmmoCount = function(self, n) self.fills = (self.fills or 0) + 1; self.LocalCurrentAmmo = n end }, "BP_ActionableBehaviour_Firearm_AmmoController_Base_C")
+    E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)
+    E.gun.K2_GetComponentsByClass = function() return arr({ E.gunAmmo, E.gunFire }) end
     E.bow.K2_GetComponentsByClass = function() return arr({ U({}, "BP_ActionableBehaviour_Bow_Block_C"), E.fire }) end
     me.GetFocusedItemActor = function() return E.inHand end
     me.K2_SetActorLocation = function(self, l) self.loc = vec(l.X, l.Y, l.Z); self.tps = (self.tps or 0) + 1; return true end

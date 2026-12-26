@@ -13,7 +13,8 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
-- **0.8.0** currencies in the trainer's own menu (Bonuses > ORBITAL EXCHANGE): add 100 - 100,000 of a currency, undo, backup next to the save. The game can stay open, also for the installer's menu 9. Not run in the game yet.
+- **0.9.0** new tab Weapons (host / solo): unlimited ammo, bullet speed x1 - 5, bullet damage x1 - 20, shots through walls that end in the head of the creature nearest to the crosshair. As a client only a test switch for the ammo. Bow and shot path moved here from Combat. Not run in the game yet.
+- **0.8.0** currencies (works: user, 26 Dec) in the trainer's own menu (Bonuses > ORBITAL EXCHANGE): add 100 - 100,000 of a currency, undo, backup next to the save. The game can stay open, also for the installer's menu 9. Not run in the game yet.
 - **0.7.0** ore miner: slider "Hits per second" (0.5 - 5, default 1). Installer: menu 9 changes Ren, Exotics, Stabilized Exotics, Legendary Biomass and Uranium Rods in your own `Profile.json` while the game is closed, with a backup before every change and a restore option. Neither tried in the game yet.
 - **0.6.2** ore miner (works as a client, also for ore in the ground: user, 26 Dec): the hit is sent now. UE4SS 4.0.0 refused the mesh of the ore inside the hit ("Value must be UObject"), so the mesh reference comes from the trace result. Not run in the game yet.
 - **0.6.1** ore miner rebuilt: 0.6.0 deleted the ore without paying it out (tested in the game as a client). It now needs a pickaxe in the hand and sends one normal pickaxe hit per second to the surface of the ore, looked up through walls and ground. Stops by itself when ore disappears and nothing arrives in the bags. Not run in the game yet.
