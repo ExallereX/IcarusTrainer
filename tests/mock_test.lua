@@ -542,7 +542,8 @@ do
     local S = T.S
     S.esp, S.espCreature, S.npcBones, S.npcBox, S.weakSpots, S.cardOn = true, true, true, true, true, true; E.byClass.IcarusPawn = { E.worm }; E.tick(200)
     check(E.shown():find("Cave Worm  Lv 17"), "worm has no label"); check(E.logHas("worm: Cave Worm %(BP_CRE_CaveWorm_C%), level 17, health 700 / 800, head 400"), "worm log")
-    E.worm.CurrentState = 2; E.tick(200); check(E.logHas("worm state: BP_CRE_CaveWorm_C 2"), "worm state log")
+    E.worm.CurrentState = 0; E.tick(200); check(E.logHas("worm state: BP_CRE_CaveWorm_C 0") and E.shown():find("in the ground"), "worm in the ground"); check(not T.UI.AIM.ok({ npc = true, beast = true, kind = T.ESP.K.creature, actor = E.worm, deep = true }), "aims at a worm in the ground")
+    E.worm.CurrentState = 1; E.tick(200); check(not E.shown():find("in the ground"), "worm came out")
     check(E.logHas("bones: SK_CRE_CaveWorm"), "worm has no bones")
     check(#E.touched == 0, "empty property of the worm used: " .. tostring(E.touched[1]))
     -- aim: body = middle between ground and mouth, head = mouth
@@ -575,6 +576,18 @@ do
         check(i == 1 or h.t - E.mineAsk[i - 1].t >= 1, "faster than a pickaxe")
     end
     check(E.mineAsk[1].p.Z ~= E.mineAsk[4].p.Z or E.mineAsk[1].p.Y ~= E.mineAsk[4].p.Y, "always the same point")
+    check(E.logHas("ore miner: first hit on a fresh ore: Iron %(Mesh%)"), "fresh ore not hit")
+    -- unreachable rocks close by must not hold up the one that can be mined
+    do
+        local src = E.byClass.VoxelResource; local L = {}
+        for i = 1, 12 do local r = E.voxel("Metal_Normal", 3700 + i, 1000 + i, 0); r.solid = false; L[i] = r end
+        L[13] = E.iron; E.byClass.VoxelResource = L; E.mine = pay(200, 99); reset(true); E.tick(10)
+        E.mineAsk = {}; E.tick(200); check(#E.mineAsk >= 8, "held up by unreachable rocks: " .. #E.mineAsk)
+        local gap = 0; for i = 2, #E.mineAsk do gap = math.max(gap, E.mineAsk[i].t - E.mineAsk[i - 1].t) end; check(gap <= 1.6, "pause of " .. gap .. " s")
+        -- a rock that becomes reachable without you moving, with other ores further away
+        L[13].VoxelState.bIsFullyMined = 1; L[14] = E.voxel("Metal_Normal", 3700, 9000, 0); reset(true); E.iron.VoxelState.bIsFullyMined = 1; E.tick(100); E.mineAsk = {}; L[3].solid = nil; E.tick(80); check(#E.mineAsk > 0, "missed rock is never asked again")
+        E.byClass.VoxelResource = src; S.mineOn = false; E.tick(5)
+    end
     -- slider: 4 hits a second, the ore arrives in the bags with a delay
     do
         local late = {}

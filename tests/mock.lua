@@ -274,11 +274,21 @@ function E.setup()
             out.Component, out.PhysMaterial = E.weakTo(f.GeneratedMeshComponent), E.weakTo(nil)
             return true
         end }, "ProceduralMeshComponent")
+        -- fresh ore: a static mesh, here with a simple shape only; the mined mesh has no surface before the first hit
+        local gen = f.GeneratedMeshComponent.K2_LineTraceComponent
+        f.Mesh = U({}, "StaticMeshComponent")
+        f.Mesh.K2_LineTraceComponent = function(self, a, b, cx, ...)
+            E.traces = (E.traces or 0) + 1
+            if #v.VoxelState.MinedSpheres > 0 or cx then return false end
+            local r = gen(self, a, b, true, ...); local out = select(6, ...); if r then out.Component = E.weakTo(f.Mesh) end; return r
+        end
+        f.GeneratedMeshComponent.K2_LineTraceComponent = function(self, ...) E.traces = (E.traces or 0) + 1; return #v.VoxelState.MinedSpheres > 0 and gen(self, ...) or false end
         v = actor("BP_VoxelRock_C", x, y, z, f)
-        f.GeneratedMeshComponent.rock = v
+        f.GeneratedMeshComponent.rock, f.Mesh.rock = v, v
         return v
     end
     E.voxel = voxel
+
     E.iron = voxel("Metal_Normal", 4000, 1000, 0)
     E.gold = voxel("Gold_Voxel", 4500, -800, 0)
     E.stone = voxel("Stone", 4200, 300, 0)

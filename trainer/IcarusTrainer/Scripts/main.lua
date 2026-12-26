@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.9.0"
+local VERSION = "0.9.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -959,7 +959,8 @@ function ESP.READ.worm(a, e, cn)
     local _, _, hz = ESP.wormHead(a, e)
     e.hh, e.rad = clamp(((hz or e.z) - e.z) * 0.5, 80, 500), 90
     e.lift = e.hh
-    local cs = e.worm and tonumber(a.CurrentState)               -- which number means "in the ground" is not known yet
+    local cs = e.worm and tonumber(a.CurrentState)               -- 0 = in the ground (head 1.1 m below it), 1 = came out (log 26 Dec)
+    e.deep = cs == 0
     if cs then logOnce("wstate" .. cn .. cs, "worm state: %s %d, head %.0f above the ground", cn, cs, (hz or e.z) - e.z) end
     e.z = e.z + e.lift
     logOnce("worm" .. cn, "worm: %s (%s), level %s, health %s / %s, head %.0f above the ground", e.name, cn, tostring(e.lvl), tostring(e.hp), tostring(e.max), (hz or 0) - (e.z - e.lift))
@@ -1544,6 +1545,7 @@ end
 function ESP.label(e, dist, now)
     local t = e.name
     if e.npc and S.espLevel and e.lvl and e.lvl > 0 then t = t .. "  Lv " .. e.lvl end
+    if e.deep then t = t .. "  in the ground" end
     if e.hp and e.max and e.max > 0 then
         if S.espHealth == 1 then t = t .. string.format("  %d%%", math.floor(e.hp / e.max * 100 + 0.5))
         elseif S.espHealth == 2 then t = t .. string.format("  %d/%d", e.hp, e.max) end
@@ -1986,34 +1988,44 @@ function PM.mineTool(me)
     end
     return nil, "Take a pickaxe in your hand."
 end
--- a point on what is left of the rock, not further than the range from your chest
-function PM.minePoint(me, e, MN)
-    local mesh = UI.sub(e.rock, "GeneratedMeshComponent")
+-- a point on the surface of the rock, not further than the range from your chest. A fresh ore is a plain static
+-- mesh (BP_VoxelRock.Mesh); the mined mesh (GeneratedMeshComponent) only exists after its first hit. Up to 0.9.0
+-- only the second one was searched, so ores nobody had hit yet were skipped (log 26 Dec: never "0 -> 1").
+function PM.minePoint(me, e, MN, n)
     local x, y, z = actorLoc(me)
-    if not mesh or not x then return nil end
+    if not x then return nil end
     z = z + 40
-    local o, b = {}, {}
-    pcall(function() ksl():GetComponentBounds(mesh, o, b, {}) end)
-    if not (o.X and b.X) then o, b = { X = e.x, Y = e.y, Z = e.z }, { X = 120, Y = 120, Z = 120 } end
     local best, bd
-    for _ = 1, 8 do
-        MN.pi = (MN.pi or 0) % #PM.MINE_P + 1
-        local p = PM.MINE_P[MN.pi]
-        local tx, ty, tz = o.X + p[1] * b.X, o.Y + p[2] * b.Y, o.Z + p[3] * b.Z
-        local d = vlen(tx - x, ty - y, tz - z)
-        if d > 1 then
-            local k = (d + 300) / d                              -- a bit through the point: the surface may be behind it
-            local from, to = { X = x, Y = y, Z = z }, { X = x + (tx - x) * k, Y = y + (ty - y) * k, Z = z + (tz - z) * k }
-            local hl, hn, out, hit = {}, {}, {}, false
-            local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, true, false, false, hl, hn, {}, out) end)
-            if not ok then logOnce("mtrace", "ore miner: trace failed: %s", tostring(err)); return nil end
-            if UI.yes(hit) and hl.X then
-                local hd = vlen(hl.X - x, hl.Y - y, hl.Z - z)
-                if hd <= S.mineRange * 100 and (not bd or hd < bd) then best, bd = { out = out, from = from, to = to, p = hl, n = hn, d = hd }, hd end
+    for _, f in ipairs((n or 0) > 0 and { "GeneratedMeshComponent" } or { "Mesh", "GeneratedMeshComponent" }) do
+        local mesh = UI.sub(e.rock, f)
+        if mesh then
+            local o, b = {}, {}
+            pcall(function() ksl():GetComponentBounds(mesh, o, b, {}) end)
+            if not (o.X and b.X) then o, b = { X = e.x, Y = e.y, Z = e.z }, { X = 120, Y = 120, Z = 120 } end
+            local reach = S.mineRange * 100
+            local far = vlen(math.max(math.abs(x - o.X) - b.X, 0), math.max(math.abs(y - o.Y) - b.Y, 0), math.max(math.abs(z - o.Z) - b.Z, 0)) > reach
+            local round = e.mineMiss or 0                        -- 0, 1: both halves of the points, 2, 3: again without the exact triangles
+            for i = 1, far and 0 or 8 do
+                local p = PM.MINE_P[((MN.hits + round) * 8 + i - 1) % #PM.MINE_P + 1]
+                local tx, ty, tz = o.X + p[1] * b.X, o.Y + p[2] * b.Y, o.Z + p[3] * b.Z
+                local d = vlen(tx - x, ty - y, tz - z)
+                if d > 1 then
+                    local k = (d + 300) / d                      -- a bit through the point: the surface may be behind it
+                    local from, to = { X = x, Y = y, Z = z }, { X = x + (tx - x) * k, Y = y + (ty - y) * k, Z = z + (tz - z) * k }
+                    local hl, hn, out, hit = {}, {}, {}, false
+                    -- a static mesh may only have a simple shape: every second round without the exact triangles
+                    local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, f ~= "Mesh" or round % 4 < 2, false, false, hl, hn, {}, out) end)
+                    if not ok then logOnce("mtrace", "ore miner: trace failed: %s", tostring(err)); return nil end
+                    if UI.yes(hit) and hl.X then
+                        local hd = vlen(hl.X - x, hl.Y - y, hl.Z - z)
+                        if hd <= reach and (not bd or hd < bd) then best, bd = { out = out, from = from, to = to, p = hl, n = hn, d = hd, part = f }, hd end
+                    end
+                end
             end
+            if best then return best end
         end
     end
-    return best
+    return nil
 end
 function PM.mineRock(me, now, MN)
     local x, y, z = actorLoc(me)
@@ -2025,19 +2037,24 @@ function PM.mineRock(me, now, MN)
             if on and e.rock then
                 local d = vlen(e.x - x, e.y - y, e.z - z)
                 if not any or d < any.d then any = { d = d, name = e.name } end
-                if (MN.skip[e.key .. ":" .. math.floor(e.x)] or 0) <= now and (not bd or d < bd) then best, bd = e, d end
+                local id = e.key .. ":" .. math.floor(e.x)
+                -- big rocks: the surface can be much closer than the centre
+                if d <= S.mineRange * 100 + 800 and (MN.skip[id] or 0) <= now and (MN.miss[id] or 0) <= now then
+                    local rank = d + (MN.miss[id] and 1e5 or 0)  -- rocks without a reachable surface come last
+                    if not bd or rank < bd then best, bd = e, rank end
+                end
             end
         end
     end end
     MN.near = any and string.format("%s %.1f m", any.name, any.d / 100) or nil
-    if not best or bd > S.mineRange * 100 + 800 then return nil end        -- big rocks: the surface can be much closer than the centre
+    if not best then return nil end
     return best, best.key .. ":" .. math.floor(best.x)
 end
 function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Ore miner off: " .. msg) end
 function PM.mineTick(pc, me, now)
     if not S.mineOn then PM.MN = nil; return end
     local MN = PM.MN
-    if not MN then MN = { skip = {}, next = 0, bad = 0, unpaid = 0, hits = 0, paid = 0, count = 0 }; PM.MN = MN; ESP.restart() end
+    if not MN then MN = { skip = {}, miss = {}, move = now, next = 0, bad = 0, unpaid = 0, hits = 0, paid = 0, count = 0 }; PM.MN = MN; ESP.restart() end
     if now < MN.next then return end
     MN.next = now + (MN.job and 0.04 or 0.2)
     MN.auth = hasAuth(me)
@@ -2061,27 +2078,47 @@ function PM.mineTick(pc, me, now)
         end
         MN.w = w
         if gone then
-            MN.count, MN.bad = MN.count + 1, 0
+            MN.count, MN.bad, MN.move = MN.count + 1, 0, now
             MN.skip[J.key] = now + 60
-        elseif moved then MN.bad, J.e.mineBad = 0, 0
+        elseif moved then MN.bad, J.e.mineBad, MN.move = 0, 0, now
         else
             MN.bad, J.e.mineBad = MN.bad + 1, (J.e.mineBad or 0) + 1
-            if J.e.mineBad >= 5 then MN.skip[J.key] = now + 60; J.e.mineBad = 0 end
+            if J.e.mineBad >= 6 then MN.skip[J.key] = now + 60; J.e.mineBad = 0 end
         end
         if MN.unpaid >= 6 and now - MN.payAt >= 2.5 then PM.mineOff("the ore goes away but nothing arrives in your bags"); return end
-        if MN.bad >= 10 then PM.mineOff("the game does not react to the hits"); return end
+        if MN.bad >= 10 and now - MN.move > 20 then PM.mineOff("the game does not react to the hits"); return end
     end
     local tool, why = PM.mineTool(me)
     MN.why = why
     if not tool then return end
-    local e, key = PM.mineRock(me, now, MN)
-    if not e then return end
-    local gone, n = PM.mineState(e.rock)
-    local rx, ry = nil, nil
-    if not gone then rx, ry = actorLoc(e.rock) end
-    if gone or not rx or vlen(rx - e.x, ry - e.y, 0) > 50 then MN.skip[key] = now + 10; return end      -- mined, or another rock by now
-    local P = PM.minePoint(me, e, MN)
-    if not P then MN.skip[key] = now + ((e.mineMiss or 0) > 0 and 3 or 0.1); e.mineMiss = 1 - (e.mineMiss or 0); return end
+    -- a rock without a reachable surface must not hold up the others: 2 rocks per frame, asked again after a
+    -- second or as soon as you have moved a metre
+    local mx, my, mz = actorLoc(me)
+    if not mx then return end
+    if not MN.mx or vlen(mx - MN.mx, my - MN.my, mz - MN.mz) > 100 then MN.mx, MN.my, MN.mz, MN.miss = mx, my, mz, {} end
+    local e, key, n, P
+    for _ = 1, 2 do
+        e, key = PM.mineRock(me, now, MN)
+        if not e then return end
+        local gone
+        gone, n = PM.mineState(e.rock)
+        local rx, ry = nil, nil
+        if not gone then rx, ry = actorLoc(e.rock) end
+        if gone or not rx or vlen(rx - e.x, ry - e.y, 0) > 50 then MN.skip[key] = now + 10      -- mined, or another rock by now
+        else
+            P = PM.minePoint(me, e, MN, n)
+            if P then break end
+            e.mineMiss = (e.mineMiss or 0) + 1
+            if e.mineMiss % 4 == 0 then
+                MN.miss[key] = now + 1
+                logOnce("mfresh" .. e.name .. tostring((n or 0) > 0), "ore miner: no surface on %s, mined spheres %s, centre %.1f m, parts: Mesh %s, Generated %s", e.name, tostring(n),
+                    vlen(e.x - mx, e.y - my, e.z - mz) / 100, tostring(UI.sub(e.rock, "Mesh") ~= nil), tostring(UI.sub(e.rock, "GeneratedMeshComponent") ~= nil))
+            end
+        end
+    end
+    if not P then MN.next = now; return end
+    e.mineMiss = 0
+    if (n or 0) == 0 then logOnce("mfirst" .. e.name, "ore miner: first hit on a fresh ore: %s (%s)", e.name, P.part) end
     local w = PM.mineWeight(me)
     -- UE4SS 4.0.0 writes actors into a weak pointer, but no plain object such as a mesh (its own type check fails,
     -- log 26 Dec). It does take a weak pointer it made itself: the one in the result of the trace.
@@ -2102,7 +2139,7 @@ function PM.mineTick(pc, me, now)
     if not ok then log("ore miner: hit failed: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); PM.mineOff("the hit could not be sent (see the log)"); return end
     MN.hits, MN.first, MN.sent = MN.hits + 1, MN.first or now, now
     MN.w, MN.payAt = MN.w or w, MN.payAt or now
-    MN.job = { e = e, key = key, n = n, w = w, d = P.d, t = now, min = now + 1 / clamp(S.mineRate, 0.5, 5), at = now + math.max(1 / clamp(S.mineRate, 0.5, 5), MN.auth and 1.2 or 2) }
+    MN.job = { e = e, key = key, n = n, w = w, d = P.d, t = now, min = now + 1 / clamp(S.mineRate, 0.5, 5), at = now + math.max(1 / clamp(S.mineRate, 0.5, 5), MN.auth and 0.8 or 1.1) }
 end
 -- world change right after the first hits as a client = most likely thrown out. No game call in here.
 function PM.mineLeave(now)
@@ -3008,7 +3045,7 @@ function UI.AIM.point(e, part)
     end
     return actorLoc(a)
 end
-function UI.AIM.ok(e) return e.npc and e.beast and e.kind == ESP.K.creature and e.actor and valid(e.actor) and not UI.dying(e.actor) end
+function UI.AIM.ok(e) return e.npc and e.beast and not e.deep and e.kind == ESP.K.creature and e.actor and valid(e.actor) and not UI.dying(e.actor) end
 function UI.AIM.pick(pawn, through)                               -- through: walls don't matter
     local c = {}
     for _, e in ipairs(ESP.npcs or {}) do
