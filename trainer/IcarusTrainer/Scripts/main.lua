@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.13.1"
+local VERSION = "0.14.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -60,7 +60,7 @@ local S = {
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
-    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
+    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
@@ -2964,7 +2964,7 @@ function SHOT.draw2(c)
     if want > p then c.ChargePower = want; D.w = tonumber(c.ChargePower) else D.w = p end
 end
 function SHOT.tick(pc, pawn, now)
-    if not (S.shotPath or (S.aimOn and S.aimLead) or S.drawSpeed > 1 or S.wallShot) then if SHOT.item then SHOT.forget() end return end
+    if not (S.shotPath or S.aimOn or S.drawSpeed > 1 or S.wallShot) then if SHOT.item then SHOT.forget() end return end
     local c = SHOT.weapon(pawn, now)
     if not c then SHOT.pts = nil; return end
     local charged = className(c):lower():find("charge") ~= nil
@@ -3021,7 +3021,13 @@ function SHOT.learn(q, pawn)
                 pcall(function()
                     local f, d = b.FireData, b.CachedBallisticData
                     local t, w = tonumber(f.TimeFired) or 0, tonumber(d.Weight) or 0
-                    local sp = w > 0 and vlen(f.Impulse.X, f.Impulse.Y, f.Impulse.Z) / w or 0
+                    local il = vlen(f.Impulse.X, f.Impulse.Y, f.Impulse.Z)
+                    if il > 0 and t > (SHOT.rayT or -1) and (not q.ray or t > q.ray.t) then      -- where this shot started and where it went
+                        local l = b.SpawnLocation
+                        local far = vlen(l.X - Cam.x, l.Y - Cam.y, l.Z - Cam.z) > 1000            -- not known on this side
+                        q.ray = { t = t, x = far and Cam.x or l.X, y = far and Cam.y or l.Y, z = far and Cam.z or l.Z, cam = far, dx = f.Impulse.X / il, dy = f.Impulse.Y / il, dz = f.Impulse.Z / il }
+                    end
+                    local sp = w > 0 and il / w or 0
                     if sp > 2000 and sp < 300000 and (not ct or t > ct) then calc, ct = { sp = sp, g = tonumber(d.GravityScale) or 1 }, t end
                 end)
             end
@@ -3036,6 +3042,7 @@ function SHOT.learn(q, pawn)
             if dist < 60000 and (not bd or dist < bd) then best, bd = { sp = sp, g = tonumber(p.ProjectileGravityScale) or 1, own = own }, dist end
         end) end
     end
+    if q.ray then SHOT.rayT = q.ray.t; if UI.AIM.proof and not UI.AIM.proof.ray then UI.AIM.proof.ray = q.ray end end
     if best and calc then logOnce("shotcmp" .. tostring(SHOT.name), "shot: %s seen at %.0f cm/s, impulse / weight gives %.0f", tostring(SHOT.name), best.sp, calc.sp) end
     local old = SHOT.load()[SHOT.name]
     if best and q.force and old and best.sp < old.k * q.force * 0.7 and not SHOT.charged then      -- a gun does not get slower by itself
@@ -3145,7 +3152,19 @@ function UI.AIM.fired(now)                                       -- for the log:
     local A = UI.AIM
     if not A.key or not A.info or A.proof or A.shots >= 40 then return end
     A.shots = A.shots + 1
-    A.proof = { key = A.key, at = now + 1, hp = A.health(A.key), txt = A.info }
+    local ads, hip, aim = false, {}, {}
+    pcall(function() ads = UI.yes(getPawn().bIsAiming) end)
+    pcall(function() local d = SHOT.ctl.FirearmData; hip, aim = { d.HipAccuracy.X, d.HipAccuracy.Y }, { d.AimAccuracy.X, d.AimAccuracy.Y } end)
+    A.proof = { key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
+        S.aimPart >= 2 and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
+end
+-- how far the bullet's line passes from the point that was aimed at
+function UI.AIM.miss(ray, p)
+    if not ray or not p then return "bullet not found" end
+    local x, y, z = p[1] - ray.x, p[2] - ray.y, p[3] - ray.z
+    local t = x * ray.dx + y * ray.dy + z * ray.dz
+    local ox, oy, oz = ray.dx * t - x, ray.dy * t - y, ray.dz * t - z
+    return string.format("bullet passes %.0f cm beside and %.0f cm %s the point%s", vlen(ox, oy, 0), math.abs(oz), oz >= 0 and "above" or "below", ray.cam and " (start = camera)" or "")
 end
 function UI.AIM.point(e, part)
     local a = e.actor
@@ -3207,7 +3226,7 @@ function UI.AIM.tick(pc, pawn, now)
     local dt = clamp(now - (A.last or now), 0, 0.1)
     A.last = now
     if A.proof and now >= A.proof.at then
-        log("aim shot: %s, health %s -> %s", A.proof.txt, tostring(A.proof.hp), tostring(A.health(A.proof.key)))
+        log("aim shot: %s; %s; health %s -> %s", A.proof.txt, A.miss(A.proof.ray, A.proof.p), tostring(A.proof.hp), tostring(A.health(A.proof.key)))
         A.proof = nil
     end
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
@@ -3257,6 +3276,7 @@ function UI.AIM.tick(pc, pawn, now)
     local ep = wp - cp
     local ey = (wy - cy + 180) % 360 - 180
     local k = 1 - (S.aimSmooth / 100) ^ (dt * 60)                 -- same speed at every frame rate
+    A.goal = { x, y, z }
     A.info = string.format("%s with %s at %.0f m, target %.1f m/s, flight %.3f s, ping %.0f ms, off by %.1f deg", tostring(e.cn), tostring(SHOT.name), vlen(dx, dy, dz) / 100,
         vlen(vx, vy, vz) / 100, flight, lag * 1000, vlen(ep, ey, 0) * (1 - k))
     pc:SetControlRotation({ Pitch = clamp(cp + ep * k, -89, 89), Yaw = cy + ey * k, Roll = 0 })
@@ -3369,7 +3389,7 @@ local TABS = {
     { id = "esp",      name = "Visuals",    title = "Creatures, ores, exotics, caves, players and items" },
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
     { id = "combat",   name = "Combat",     title = "Head, aim, attack timer and prediction" },
-    { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, bow, shot path and durability" },
+    { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, recoil, bow, shot path and durability" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
     { id = "items",    name = "Items",      title = "Give yourself items: search, amount and favourites" },
@@ -3484,7 +3504,7 @@ local toggleMenu, switchTab
 -- projectile and calculates the damage, so all of it is for host / solo. Tried as a client with the ammo (user and log, 26 Dec):
 -- your side shows a full magazine, the host still counts down, and after that the shots do no damage.
 ------------------------------------------------------------------------------
-UI.GUN = { next = 0, SLOW = 10000 }
+UI.GUN = { next = 0, SLOW = 10000, mem = {} }
 function UI.GUN.parts(me)
     local it
     pcall(function() it = me:GetFocusedItemActor() end)
@@ -3517,21 +3537,81 @@ function UI.GUN.write(L, unl, force, dmg)                        -- nil = leave 
     end
     return n
 end
--- the weapon in the hand gets its own values back (switched off, trainer reload)
+-- Recoil and spread: fields of the weapon data that become 0. Recoil moves your own view, so it also works as a
+-- client; the host fires the bullet, so spread is for host / solo. Pellets of shotgun ammo have their own spread
+-- (table of the ammo types), that one stays.
+UI.GUN.ZERO = {
+    recoil = { "RecoilAmount.X", "RecoilAmount.Y", "VisualData.VisualRecoil", "VisualData.FireShakeScale", "VisualData.FireShakeAimScale", "VisualData.FireShakeCrouchScale" },
+    spread = { "HipAccuracy.X", "HipAccuracy.Y", "AimAccuracy.X", "AimAccuracy.Y", "VisualData.ChargeShakeAccuracyMultiplier" } }
+function UI.GUN.field(d, path, v)                                -- read, or write when v is given
+    local a, b = path:match("^(.-)%.(.+)$")
+    local ok, x = pcall(function()
+        local o = d[a]
+        if v ~= nil then o[b] = v end
+        return tonumber(o[b])
+    end)
+    return ok and x or nil
+end
+function UI.GUN.datas(L)                                         -- every copy of the weapon data, with the one for the shaking
+    local out = {}
+    for _, c in ipairs(L) do local ok, d = pcall(function() return c.FirearmData end); if ok and d then out[#out + 1] = d end end
+    local cc = L.fire and UI.sub(L.fire, "CosmeticController")
+    if cc then local ok, d = pcall(function() return cc.FirearmData end); if ok and d then out[#out + 1] = d end end
+    return out
+end
+function UI.GUN.zero(L, A, kind, on)
+    A.zero = A.zero or {}
+    if not on and not A.zero[kind] then return end
+    A.own = A.own or {}
+    local ds = UI.GUN.datas(L)
+    for _, path in ipairs(UI.GUN.ZERO[kind]) do
+        for i, d in ipairs(ds) do
+            local id = path .. i
+            local x = UI.GUN.field(d, path)
+            if x then
+                if A.own[id] == nil then A.own[id] = x end
+                local want = on and 0 or A.own[id]
+                if math.abs(x - want) > 1e-6 then UI.GUN.field(d, path, want) end
+            end
+        end
+    end
+    if on and not A.zero[kind] then
+        local t, left = {}, 0
+        for _, path in ipairs(UI.GUN.ZERO[kind]) do
+            t[#t + 1] = path:match("([^.]+%.?[XY]?)$") .. " " .. tostring(A.own[path .. 1])
+            for _, d in ipairs(ds) do if (UI.GUN.field(d, path) or 0) ~= 0 then left = left + 1 end end
+        end
+        logOnce("zero" .. kind .. A.name, "weapon: no %s for %s, its own values: %s; %d copies, %d fields not changed", kind, A.name, table.concat(t, ", "), #ds, left)
+    end
+    A.zero[kind] = on or nil
+end
+-- the weapon in the hand gets its own values back (switched off, trainer reload). A weapon that was put away
+-- while it was changed is in mem (address -> own values, no object) and gets them back when it is in the hand again.
 function UI.GUN.restore(me)
-    local A = UI.GUN.A
-    UI.GUN.A, UI.GUN.T = nil, nil
-    if not A or not me then return end
-    local L, _, key = UI.GUN.parts(me)
-    if L and key == A.key then UI.GUN.write(L, A.unl, A.force, A.dmg); SHOT.known = nil end
+    local U = UI.GUN
+    local A = U.A
+    U.A, U.T = nil, nil
+    if not me then return end
+    local L, name, key = U.parts(me)
+    A = L and U.mem[key]
+    if A and A.name == name then
+        U.write(L, A.unl, A.force, A.dmg)
+        U.zero(L, A, "recoil", false); U.zero(L, A, "spread", false)
+        U.mem[key] = nil
+        SHOT.known = nil
+    end
 end
 function UI.GUN.tick(me, now)
     local U = UI.GUN
     local auth = hasAuth(me)
     local ammo = S.ammoOn and auth
     local boost = auth and (S.gunSpeed > 1 or S.gunDmg > 1 or S.wallShot)
+    local recoil, spread = S.noRecoil, S.noSpread and auth
     U.auth = auth
-    if not ammo and not boost then if U.A then U.restore(me) end U.why = nil; return end
+    if not ammo and not boost and not recoil and not spread then
+        if U.A or (next(U.mem) and now >= U.next) then U.next = now + 0.25; U.restore(me) end
+        U.why = nil; return
+    end
     if auth and S.wallShot then U.catch(me, now) end
     if now < U.next then return end
     U.next = now + 0.1
@@ -3540,7 +3620,13 @@ function UI.GUN.tick(me, now)
     if not L then U.A, U.T = nil, nil; return end
     local A = U.A
     if not A or A.key ~= key then
-        A = { key = key, tries = 0 }
+        A = U.mem[key]
+        if A and A.name ~= name then A = nil end                 -- another weapon at the same address
+    end
+    if A and U.A ~= A then A.n, A.t, A.see, A.check, A.seek, A.lf, A.now = nil, nil, nil, nil, nil, nil, nil; U.A = A end
+    if not A then
+        A = { key = key, name = name, tries = 0 }
+        U.mem[key] = A
         pcall(function()
             local d = L[1].FirearmData
             A.unl, A.force, A.dmg, A.cap = UI.yes(d.bUnlimitedAmmo), tonumber(d.LaunchForce), tonumber(d.DamageMultiplier), tonumber(d.AmmoCapacity)
@@ -3560,6 +3646,7 @@ function UI.GUN.tick(me, now)
     if force ~= A.now then A.now = force; SHOT.known = nil end   -- the shot path starts again with the new force
     A.slow = slow
     U.write(L, ammo or A.unl, auth and force or nil, auth and A.dmg and A.dmg * math.max(1, S.gunDmg) or nil)
+    U.zero(L, A, "recoil", recoil); U.zero(L, A, "spread", spread)
     if ammo then U.ammo(L, A, name, auth, now) end
 end
 -- does the switch work? If the magazine still shrinks, the host puts the round back
@@ -4670,6 +4757,7 @@ local function cardsFor(id)
                 { t = "toggle", k = "aimWalls", label = "Only creatures in sight" },
                 { t = "toggle", k = "aimLead", label = "Lead, drop and ping" },
                 { t = "slider", k = "aimExtra", label = "Extra lead", min = 0, max = 250, step = 10, fmt = "%d ms" },
+                { t = "text", text = function() return S.aimLead and "Running animals: raise Extra lead when shots land behind them." or "Lead is OFF: shots land behind running animals." end },
                 { t = "text", text = function() return "Key: " .. M.keyLabel(S.key_aim) .. " (change it in Keybinds). 0% = instant." end },
             } },
             { title = "HEAD", items = {
@@ -4763,6 +4851,11 @@ local function cardsFor(id)
                 { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
                 { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
                 { t = "text", text = "Takes the creature nearest to the crosshair. Never players, tames or mounts. Angle and range are the same as for the aim assist." },
+            } },
+            { title = "RECOIL AND SPREAD", items = {
+                { t = "toggle", k = "noRecoil", label = "No recoil" },
+                { t = "toggle", k = "noSpread", label = "No spread", host = true },
+                { t = "text", text = "Recoil: also as client. Spread: the host fires the bullet. Shotgun pellets still spread." },
             } },
             { title = "BOW", items = {
                 { t = "slider", k = "drawSpeed", label = "Draw faster (your side)", min = 1, max = 5, step = 0.5, fmt = "x%.1f" },
@@ -5692,7 +5785,7 @@ function UI.onMapChange(why)
     UI.AIM.proof, UI.AIM.want, UI.AIM.hist, UI.AIM.pingAt = nil, nil, nil, nil
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
-    UI.GUN.A, UI.GUN.T, UI.GUN.proof, UI.GUN.next = nil, nil, nil, 0
+    UI.GUN.A, UI.GUN.T, UI.GUN.proof, UI.GUN.next, UI.GUN.mem = nil, nil, nil, 0, {}
     VIS.forget()
     HUD.reset()
     HUD.logged, HUD.clock, HUD.box = nil, nil, nil

@@ -736,6 +736,30 @@ do
     E.tick(700); S.itemOk, S.itemKick = false, false; E.press("DEL"); E.AUTH = true; bag.CurrentWeight = w0; close(); E.tick(10)
 end
 
+-- no recoil, no spread --------------------------------------------------------------
+do
+    local S = T.S
+    local ds = { E.gunFire.FirearmData, E.gunAmmo.FirearmData, E.gunLook.FirearmData }
+    local function rec(d) local v = d.VisualData; return table.concat({ d.RecoilAmount.X, d.RecoilAmount.Y, v.VisualRecoil, v.FireShakeScale, v.FireShakeAimScale, v.FireShakeCrouchScale }, " ") end
+    local function spr(d) return table.concat({ d.HipAccuracy.X, d.HipAccuracy.Y, d.AimAccuracy.X, d.AimAccuracy.Y, d.VisualData.ChargeShakeAccuracyMultiplier }, " ") end
+    local R, P = "1.5 -0.5 2 1 0.75 0.5", "3 2 0.5 0.25 1"
+    local function all(f, want, msg) for i, d in ipairs(ds) do local g = f(d); check((want == 0 and not g:find("[1-9]")) or g == want, msg .. " copy " .. i .. ": " .. g) end end
+    S.ammoOn, S.gunSpeed, S.gunDmg, S.wallShot = false, 1, 1, false
+    E.AUTH = true; E.inHand = E.gun; E.tick(20); all(rec, R, "changed while off")
+    S.noRecoil = true; E.tick(10); all(rec, 0, "recoil"); all(spr, P, "spread changed by the recoil switch"); check(ds[1].DamageMultiplier == 1.5 and ds[1].LaunchForce == 600, "damage changed")
+    S.noSpread = true; E.tick(10); all(spr, 0, "spread"); check(E.logHas("no recoil for BP_SkeletalItem_Rifle_C, its own values: RecoilAmount.X 1.5") or E.logHas("no recoil for BP_SkeletalItem_Rifle_C"), "own values not in the log")
+    S.noRecoil = false; E.tick(10); all(rec, R, "recoil not given back"); all(spr, 0, "spread lost"); S.noSpread = false; E.tick(10); all(spr, P, "spread not given back")
+    -- client: only the recoil; host turns into client: spread comes back
+    E.AUTH = false; S.noRecoil, S.noSpread = true, true; E.tick(10); all(rec, 0, "recoil as client"); all(spr, P, "spread as client")
+    E.AUTH = true; E.tick(10); all(spr, 0, "spread as host"); E.AUTH = false; E.tick(10); all(spr, P, "spread stays as client"); E.AUTH = true
+    -- put away while changed, switched off, taken out again; and the same with the switch still on
+    S.gunDmg = 4; E.tick(10); check(ds[1].DamageMultiplier == 6, "damage"); E.inHand = nil; E.tick(20); S.noRecoil, S.noSpread, S.gunDmg = false, false, 1; E.tick(20); E.inHand = E.gun; E.tick(20)
+    all(rec, R, "put away: recoil"); all(spr, P, "put away: spread"); check(ds[1].DamageMultiplier == 1.5, "put away: damage " .. ds[1].DamageMultiplier)
+    S.gunDmg, S.noRecoil = 4, true; E.tick(10); E.inHand = E.bow; E.tick(20); E.inHand = E.gun; E.tick(20); check(ds[1].DamageMultiplier == 6, "multiplied twice after a weapon change: " .. ds[1].DamageMultiplier)
+    S.gunDmg, S.noRecoil = 1, false; E.tick(20); all(rec, R, "after a weapon change"); check(ds[1].DamageMultiplier == 1.5, "after a weapon change: damage")
+    E.inHand = nil; E.tick(10)
+end
+
 -- aim with a gun: measuring, running target, ping ---------------------------------
 do
     local S, SH, w = T.S, T.SHOT, E.wolf
@@ -754,7 +778,7 @@ do
     local function shot(v, who, hit, impulse)
         n = n + 1
         local o = E.actor("BP_Bullet_C", 900, 0, 0)
-        local b = E.U({ FiringPlayer = who, HasValidHit = hit or false, HasRicocheted = false, NumBounces = 0, FireData = { Impulse = E.vec(impulse or 600, 0, 0), TimeFired = n }, CachedBallisticData = { Weight = 0.0035, GravityScale = 1 } }, "BP_BallisticBehaviour_Base_C")
+        local b = E.U({ FiringPlayer = who, HasValidHit = hit or false, HasRicocheted = false, NumBounces = 0, SpawnLocation = E.vec(0, 20, -10), FireData = { Impulse = E.vec(impulse or 600, 0, 0), TimeFired = n }, CachedBallisticData = { Weight = 0.0035, GravityScale = 1 } }, "BP_BallisticBehaviour_Base_C")
         o.K2_GetComponentsByClass = function() return E.arr({ b }) end
         E.byClass.IcarusProjectileComponent = { E.U({ Velocity = E.vec(v, 0, 0), ProjectileGravityScale = 1, GetOwner = function() return o end }, "IcarusProjectileComponent") }
         fc.LastFireTime = (fc.LastFireTime or 0) + 1; E.tick(30); E.byClass.IcarusProjectileComponent = nil; E.tick(5)
@@ -791,6 +815,11 @@ do
     for _ = 1, 60 do y = y + 30; w.loc = E.vec(3000, y, 0); E.tick(1) end
     check(near(E.ctrl.Yaw, math.deg(math.atan(y + 600 * 0.12, 3000)), 0.4), "way of the animal not used: " .. E.ctrl.Yaw)
     fc.LastFireTime = fc.LastFireTime + 1; E.tick(40); check(E.logHas("aim shot: .* target %d%.%d m/s, .* ping 100 ms, .*health"), "no log of the shot")
+    -- where the bullet went; and it is logged with the lead switched off, too
+    check(E.logHas("bullet not found"), "bullet found although there is none")
+    w.loc = E.vec(3000, 0, 0); S.aimLead = false; T.UI.AIM.shots = 0; E.tick(60); shot(150000, E.me); E.tick(40)
+    check(E.logHas("at the body, lead OFF, sights no, spread hip 3/2 aim 0.5/0.25; bullet passes 20 cm beside and 10 cm below the point; health"), "way of the bullet not in the log"); S.aimLead = true
+    menu("Combat"); S.aimLead = false; E.tick(5); check(E.shown():find("Lead is OFF"), "no warning"); S.aimLead = true; close()
     E.held.ThumbMouseButton = nil; w.vel, w.loc = nil, old; E.byClass.IcarusNPCCharacter = all; E.AUTH = auth; E.me.PlayerState.Ping = nil; E.inHand = nil
     S.aimOn, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange = false, oldP, 80, 12, 80; E.tick(60)
 end

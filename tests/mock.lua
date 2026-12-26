@@ -175,8 +175,13 @@ function E.setup()
     E.bow = actor("BP_SkeletalItem_Longbow_C", 0, 0, 0)
     E.fire = U({ LastFireTime = 0, ChargePower = 0, GetLaunchForce = function(self) return 50 + 50 * self.ChargePower end }, "BP_ActionableBehaviour_FireArm_FireController_Charge_C")
     -- rifle: fire and ammo controller, each with its own copy of the weapon data
-    local function data() return { bUnlimitedAmmo = false, LaunchForce = 600, DamageMultiplier = 1.5, AmmoCapacity = 5 } end
+    local function data() return { bUnlimitedAmmo = false, LaunchForce = 600, DamageMultiplier = 1.5, AmmoCapacity = 5,
+        HipAccuracy = { X = 3, Y = 2 }, AimAccuracy = { X = 0.5, Y = 0.25 }, RecoilAmount = { X = 1.5, Y = -0.5 },
+        VisualData = { VisualRecoil = 2, FireShakeScale = 1, FireShakeAimScale = 0.75, FireShakeCrouchScale = 0.5, ChargeShakeAccuracyMultiplier = 1 } } end
+    E.gunData = data
+    E.gunLook = U({ FirearmData = data() }, "BP_FirearmCosmeticController_C")
     E.gunFire = U({ LastFireTime = 0, FirearmData = data() }, "BP_ActionableBehaviour_FireArm_FireController_SemiAuto_C")
+    E.gunFire.CosmeticController = E.gunLook
     E.gunFire.GetLaunchForce = function(self) return self.FirearmData.LaunchForce end
     E.gunAmmo = U({ LocalCurrentAmmo = 5, FirearmData = data(), SetCurrentAmmoCount = function(self, n) self.fills = (self.fills or 0) + 1; self.LocalCurrentAmmo = n end }, "BP_ActionableBehaviour_Firearm_AmmoController_Base_C")
     E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)

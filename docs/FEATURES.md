@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.13.1)
+# IcarusTrainer - features (0.14.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -14,6 +14,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Visuals | Ore miner: `mineOn` (off), `mineRange` (4.5 m, to the surface of the ore); pickaxe in the hand, `mineRate` hits per second (1) | all; works as a client | `ore miner:` |
+| Weapons | `noRecoil`, `noSpread` (both off): fields of `FirearmData` set to 0, shotgun pellets keep their spread | recoil: all; spread: host / solo | `weapon: no` |
 | Weapons | Durability of the item in the hand: `repairOn`, `repairAt` (80 %), key / button Repair now | host / solo (a server ignores a client) | `durability:`, `repair:` |
 | Items | Picture grid with category buttons (field guide of the game), search (name or id), favourites `itemFav` (up to 60, not part of a profile), `itemN` (1 / 10 / 100); Page Up / Down, Enter = give | all; the first time as a client a test item goes first | `items:`, `pictures:` |
 | Weapons | Unlimited ammo `ammoOn`, `gunSpeed`, `gunDmg`, `wallShot` | host / solo | `weapon:`, `ammo:`, `wall shot:` |
