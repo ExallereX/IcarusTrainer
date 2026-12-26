@@ -63,6 +63,7 @@ local function render(name)
     return overflow
 end
 
+ICT_TEST.S.profile, ICT_TEST.S.profiles = "Default", "Default|Cave run|Cave run with bow 1234"
 E.AUTH = os.getenv("CLIENT") ~= "1"; E.tick(5)
 render("esp-view")
 E.press("INS"); E.tick(3)

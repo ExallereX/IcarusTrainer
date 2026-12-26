@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.5.0"
+local VERSION = "0.5.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -916,7 +916,7 @@ function ESP.READ.npc(a, e, cn)
         if e.hp and e.max and e.max > 0 and e.hp <= 0 then return nil end
     end
     local t = ESP.tames[e.key]
-    if t and t.state > 0 then e.kind = ESP.K.tame else e.kind = ESP.K.creature end
+    if (t and t.state > 0) or UI.isA(a, cn, "IcarusMountCharacter") then e.kind = ESP.K.tame else e.kind = ESP.K.creature end
     e.name, e.actor, e.npc = ESP.npcName(a, cn), a, true
     e.cn, e.beast = cn, UI.isA(a, cn, "IcarusNPCGOAPCharacter")     -- traders and the like are no beasts
     if t and t.state == 0 and t.prog > 0 then e.note = string.format("taming %.0f%%", t.prog <= 1 and t.prog * 100 or t.prog) end
@@ -929,6 +929,43 @@ function ESP.READ.npc(a, e, cn)
     e.hunts = tg ~= nil and (addr(tg) == ESP.me or addr(tg) == ESP.me2)
     ESP.capsule(a, e)
     return e
+end
+-- Cave worms, land sharks and sand worms are no NPC characters but pawns of their own
+-- (BP_FactionBoss_*): body in MainMesh, no capsule, level on the pawn, target in TargetActor.
+-- Their position is where they stick in the ground, so labels and boxes are lifted to the body.
+function ESP.READ.worm(a, e, cn)
+    local st = UI.sub(a, "ActorState")
+    if not st or tonumber(st.CurrentAliveState) == 1 then return nil end
+    e.hp, e.max = tonumber(st.Health), tonumber(st.MaxHealth)
+    if e.hp and e.max and e.max > 0 and e.hp <= 0 then return nil end
+    e.lvl = tonumber(a.CurrentLevel)
+    local n
+    pcall(function() n = toStr(a.EpicCreatureName) end)
+    if not n or not n:find("%S") then n = UI.row(a, "AISetup"); n = n and UI.pretty(n) end
+    e.name = n or (prettyClass(cn):gsub("^CRE ", ""):gsub("^Faction Boss ", ""))
+    e.kind, e.actor, e.npc, e.beast, e.cn = ESP.K.creature, a, true, true, cn
+    e.mesh, e.target = "MainMesh", "TargetActor"
+    e.worm = cn:find("[Ww]orm") ~= nil or cn:find("LandShark") ~= nil      -- only these have HeadBone and CritArea_Mouth
+    if e.worm then e.wr = { CritArea_Mouth = 45 } end
+    local tg = UI.sub(a, "TargetActor")
+    e.hunts = tg ~= nil and (addr(tg) == ESP.me or addr(tg) == ESP.me2)
+    local _, _, hz = ESP.wormHead(a, e)
+    e.hh, e.rad = clamp(((hz or e.z) - e.z) * 0.5, 80, 500), 90
+    e.lift = e.hh
+    local cs = e.worm and tonumber(a.CurrentState)               -- which number means "in the ground" is not known yet
+    if cs then logOnce("wstate" .. cn .. cs, "worm state: %s %d, head %.0f above the ground", cn, cs, (hz or e.z) - e.z) end
+    e.z = e.z + e.lift
+    logOnce("worm" .. cn, "worm: %s (%s), level %s, health %s / %s, head %.0f above the ground", e.name, cn, tostring(e.lvl), tostring(e.hp), tostring(e.max), (hz or 0) - (e.z - e.lift))
+    return e
+end
+function ESP.wormHead(a, e)                                      -- the mouth, else the head bone
+    if not e.worm then return nil end
+    local c = UI.sub(a, "CritArea_Mouth")
+    local ok, l = pcall(function() return c and c:K2_GetComponentLocation() end)
+    if ok and l and l.X then return l.X, l.Y, l.Z end
+    local mesh = UI.sub(a, "MainMesh")
+    ok, l = pcall(function() return mesh and mesh:GetSocketLocation(a.HeadBone) end)
+    if ok and l and l.X then return l.X, l.Y, l.Z end
 end
 function ESP.READ.voxel(a, e)
     if ESP.hidden(a) then return nil end                          -- waiting in the game's actor pool
@@ -1011,6 +1048,7 @@ end
 
 -- every = seconds between two searches of the class; on = settings that need it; range = read further only inside it
 ESP.SRC = {
+    { cls = "IcarusPawn",            every = 2,  read = "worm",   on = { "espCreature", "cardOn", "aimOn" }, range = "liveRange" },
     { cls = "IcarusTamingComponent", every = 6,  read = "taming", on = { "espCreature", "espTame", "cardOn", "aimOn" }, comp = true },
     { cls = "IcarusNPCCharacter",    every = 2,  read = "npc",    on = { "espCreature", "espTame", "cardOn", "aimOn" }, range = "liveRange" },
     { cls = "IcarusPlayerCharacter", every = 3,  read = "player", on = { "espPlayers" }, range = "poiRange" },
@@ -1260,7 +1298,7 @@ function ESP.boneSet(mesh)
 end
 function ESP.bones(e)
     local mesh, c
-    for _, f in ipairs(e.npc and ESP.MESH_NPC or ESP.MESH_PLR) do         -- players keep their body in another component
+    for _, f in ipairs(e.mesh and { e.mesh } or e.npc and ESP.MESH_NPC or ESP.MESH_PLR) do         -- players keep their body in another component
         mesh = UI.sub(e.actor, f)
         c = mesh and ESP.boneSet(mesh)
         if c and #c.segs > 0 then break end
@@ -1304,7 +1342,7 @@ function ESP.weakNames(a, cn)
     return t
 end
 function ESP.weak(e)
-    for _, n in ipairs(ESP.weakNames(e.actor, e.cn)) do
+    for _, n in ipairs(e.worm and { "CritArea_Mouth" } or ESP.weakNames(e.actor, e.cn)) do
         local c = UI.sub(e.actor, n)
         if c then
             local ok, l = pcall(function() return c:K2_GetComponentLocation() end)
@@ -1404,7 +1442,7 @@ function ESP.attackTick(e, now)
     e.atkNext = now + 0.1
     e.atk, e.hitAt = nil, nil
     local an
-    local mesh = UI.sub(e.actor, "Mesh")
+    local mesh = UI.sub(e.actor, e.mesh or "Mesh")
     if mesh then pcall(function() an = mesh:GetAnimInstance() end) end
     if not valid(an) then return end
     local ok, mont = pcall(function() return an:GetCurrentActiveMontage() end)
@@ -1521,7 +1559,7 @@ function ESP.draw(now)
             if e.actor then
                 if valid(e.actor) and not UI.dying(e.actor) then
                     local ax, ay, az = actorLoc(e.actor)
-                    if ax then e.x, e.y, e.z = ax, ay, az end
+                    if ax then e.x, e.y, e.z = ax, ay, az + (e.lift or 0) end
                 else ok, e.actor, e.gone = false, nil, true end
             elseif e.gone then ok = false end
             if ok then
@@ -2695,11 +2733,18 @@ ESP.extra[#ESP.extra + 1] = SHOT.draw
 UI.AIM = { next = 0 }
 function UI.AIM.point(e)
     local a = e.actor
+    if e.worm then                                               -- head, or the middle between ground and head
+        local hx, hy, hz = ESP.wormHead(a, e)
+        if hx and S.aimPart >= 2 then return hx, hy, hz end
+        local x, y, z = actorLoc(a)
+        if hx and x then return (x + hx) * 0.5, (y + hy) * 0.5, (z + hz) * 0.5 end
+        return x, y, z and z + e.lift
+    end
     if S.aimPart >= 2 then                                       -- 3 = "weak spot" of older settings files
         local c = UI.sub(a, ESP.weakNames(a, e.cn)[1] or "")
         local okc, lc = pcall(function() return c and c:K2_GetComponentLocation() end)
         if okc and lc and lc.X then return lc.X, lc.Y, lc.Z end
-        local mesh = UI.sub(a, "Mesh")
+        local mesh = UI.sub(a, e.mesh or "Mesh")
         local set = mesh and ESP.boneSet(mesh)
         if set and set.head == nil then
             set.head = false
@@ -3193,7 +3238,8 @@ function HUD.aim(now)
     if not st or tonumber(st.CurrentAliveState) == 1 then return end
     local C = { name = best.name, tame = best.kind == ESP.K.tame, note = best.note }
     C.hp, C.max, C.lvl, C.armor = tonumber(st.Health), tonumber(st.MaxHealth), tonumber(st.Level), tonumber(st.Armor)
-    local tg = UI.sub(best.actor, "CurrentTarget")
+    if best.lift then C.lvl = best.lvl end
+    local tg = UI.sub(best.actor, best.target or "CurrentTarget")
     if tg then
         if addr(tg) == ESP.me or addr(tg) == ESP.me2 then C.target, C.me = "YOU", true
         else C.target = prettyClass(className(tg)):gsub("^NPC ", ""):gsub(" Character", "") end
@@ -3542,16 +3588,19 @@ local function cardsFor(id)
     elseif id == "settings" then
         return {
             { title = "PROFILES", items = {
-                { t = "text", text = "Save your options under a name." },
+                { t = "text", text = "New: type a name. Save in a row writes the current options into that profile." },
                 M.fieldRow(function() return M.profName end, "Type a name (letters, numbers)...", "Save",
                            function() SET.save(M.profName); M.profName = "" end),
                 M.listRows(function()
                     local rows = {}
                     for i, n in ipairs(SET.list()) do
-                        local delId = "del:" .. n
-                        rows[#rows + 1] = { label = n, active = (S.profile == n), right = (S.profile == n) and "ACTIVE" or nil, rcol = T.green,
-                            buttons = { { label = "Load", w = 72, fn = function() SET.load(n) end },
-                                        { label = SET.armed(delId) and "Sure?" or "Delete", w = 72, style = "danger",
+                        local delId, savId, act = "del:" .. n, "sav:" .. n, S.profile == n
+                        -- the active profile is marked by its colour; saving over another one needs a second click
+                        rows[#rows + 1] = { label = n, active = act,
+                            buttons = { { label = SET.armed(savId) and "Sure?" or "Save", w = 54,
+                                          fn = function() if act or SET.confirm(savId, os.clock()) then SET.save(n) end end },
+                                        { label = "Load", w = 54, fn = function() SET.load(n) end },
+                                        { label = SET.armed(delId) and "Sure?" or "Delete", w = 60, style = "danger",
                                           fn = function() if SET.confirm(delId, os.clock()) then SET.delete(n) end end } } }
                     end
                     return rows

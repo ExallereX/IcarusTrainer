@@ -16,7 +16,7 @@ local function start(noHook, ticks)
     E = dofile(HERE .. "/mock.lua")
     E.src = HERE .. "/../trainer/IcarusTrainer/"
     if noHook then RegisterLoadMapPreHook = nil end
-    E.setup()
+    E.withWorm = true; E.setup()
     E.inHand, E.ground = E.bow, -200
     E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true); E.wolf.vel = E.vec(0, 500, 0)
     E.held.ThumbMouseButton = true
@@ -29,7 +29,7 @@ local function active(msg)
 end
 local function count(pat) local n = 0; for _, l in ipairs(E.logs) do if l:find(pat) then n = n + 1 end end return n end
 local function untouched(msg) check(#E.touched == 0, msg .. ": " .. #E.touched .. " touches, first: " .. tostring(E.touched[1])) end
-local function station() E.setup(); E.pc.__class = "BP_IcarusPlayerControllerSpace_C" end
+local function station() E.withWorm = true; E.setup(); E.pc.__class = "BP_IcarusPlayerControllerSpace_C" end
 
 -- 1. LoadMap hook, everything already freed when it runs, at many points of the scans, menu open or not
 for _, ticks in ipairs({ 400, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 163, 171, 183, 199, 211 }) do
@@ -44,7 +44,7 @@ for _, ticks in ipairs({ 400, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 
     check(count("overlay attached") == 1, "overlay attached on the station")
     check(E.mv.MaxWalkSpeed == 400 and E.sky.ExponentialHeightFog.bVisible and E.pc.fov == nil, "values changed on the station")
 end
-E.freeWorld(); E.hooks.loadmap(); E.setup(); E.t = E.t + 12; E.tick(500)
+E.freeWorld(); E.hooks.loadmap(); E.withWorm = true; E.setup(); E.t = E.t + 12; E.tick(500)
 untouched("second world")
 check(count("overlay attached") == 2, "overlay not back in the next world")
 active("features not back in the next world")
@@ -52,7 +52,7 @@ active("features not back in the next world")
 -- 2. no LoadMap hook: the controller's level tells
 start(true)
 E.byClass.PlayerController = {}; E.pc.IsValid = function() return false end
-E.tick(5); E.setup(); E.tick(3)
+E.tick(5); E.withWorm = true; E.setup(); E.tick(3)
 check(E.logHas("no player pawn"), "pawn loss not noticed")
 check(E.logHas("world change %(new level%)"), "new level not noticed")
 E.tick(500)
@@ -101,7 +101,7 @@ end
 -- 7. HUD root is a scale box: canvas goes inside, positions follow the canvas size
 E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"
 E.rootClass, E.canvasSize = "ScaleBox", { X = 1280, Y = 720 }
-E.setup(); E.load(HERE .. "/out/run_td/IcarusTrainer/", "menuAnim = false\n"); E.tick(400)
+E.withWorm = true; E.setup(); E.load(HERE .. "/out/run_td/IcarusTrainer/", "menuAnim = false\n"); E.tick(400)
 check(E.logHas("overlay attached to UMG_UserInterface_C %(root Overlay%)") and E.logHas("factor 0.667"), "scaled root")
 do
     local w = E.find("Exotics")       -- 300 m ahead, 30 m left: centre - 0.1 * half width
@@ -110,7 +110,7 @@ end
 -- world change while riding
 start()
 E.moa.HasAuthority = E.me.HasAuthority; E.pc.Pawn = E.moa; E.tick(60); check(E.logHas("mount: riding"), "not riding")
-E.freeWorld(); E.hooks.loadmap(); E.setup(); E.t = E.t + 12; E.tick(500)
+E.freeWorld(); E.hooks.loadmap(); E.withWorm = true; E.setup(); E.t = E.t + 12; E.tick(500)
 untouched("world change while riding")
 
 io.write(string.format("ALL %d TEARDOWN CHECKS PASSED\n", passed))

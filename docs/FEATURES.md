@@ -1,10 +1,10 @@
-# IcarusTrainer - features (0.5.0)
+# IcarusTrainer - features (0.5.1)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
 | Tab | Feature | Who | Check in UE4SS.log |
 |---|---|---|---|
-| Visuals | Creatures (name, level, health, red = after you), tames, players | all | `esp scan` |
+| Visuals | Creatures incl. cave worms, land sharks, sand worms (name, level, health, red = after you), tames, players | all | `esp scan` |
 | Visuals | Ores by type, deep ore, exotics | all | `ore row:`, `deposits in range:` |
 | Visuals | Caves, geysers, hunting clues, dropship, grave, dropped items, corpses | all | `esp scan` |
 | ESP Style | Labels, text, boxes, update rates | all | |
@@ -29,6 +29,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Navigation | Teleport to crosshair / freecam / waypoint / back | all, server decides for clients | `teleport as client:` |
 | World | FOV, fullbright, no fog, no clouds, no screen effects | all | `fullbright:` |
 | World | Hour buttons, day length speed | host, solo | `time of day:` |
+| Settings | Profiles: Save / Load / Delete per row. Save over a profile that is not active, and Delete, need a second click ("Sure?", 3 s) | all | |
 
 ## How it works
 - **Object searches:** one class per frame, at least 0.15 s apart. A search that took c seconds is repeated after c x 150 seconds at the earliest.
@@ -37,7 +38,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 - **Drawing:** this engine build has no rounded brushes, so ModernGUI is drawn with square corners.
 - **Teleport as a client:** the character is moved on your side; one second later the trainer checks whether the server left it there. "Ask the server instead" sends the game's own `Cheat_SetPlayerLocation` request; whether servers accept it from non-admins is not known.
 - **Shot path:** launch force from the weapon x a speed factor measured from your own projectile.
-- **Aim assist:** turns the view to the wild creature nearest to the crosshair (players, tames and traders are never a target). Smoothing 0% = instant. Lead and drop only with a weapon the shot path has measured. Off while the menu, the inventory or the freecam is open.
+- **Aim assist:** turns the view to the wild creature nearest to the crosshair (worms too; players, tames, mounts and traders are never a target). Smoothing 0% = instant. Lead and drop only with a weapon the shot path has measured. Off while the menu, the inventory or the freecam is open.
 - **Interact reach:** `RegisterForViewTraces(character, distance)` on the controller plus `InteractionTraceDistance`.
 - **Keys:** keys UE4SS knows are pressed to bind them; Shift / Ctrl / Alt, wheel and gamepad are clicked in the list. Symbol keys are named after a US keyboard. Esc, Insert and F8 can't be bound.
 - **Whole game speed as a client:** local world time dilation. Creatures, crafting and the clock belong to the server and keep their speed. After 15 s the log says how often the server set the character back.

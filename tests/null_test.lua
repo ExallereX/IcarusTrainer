@@ -11,7 +11,7 @@ local function check(c, msg)
 end
 local ON = "menuAnim = false\nkeepOxygen = true\naimOn = true\nkmode_aim = 2\naimPart = 3\nholdTime = 0.2\nnoWait = true\nnoOver = true\nboostHost = true\nbWeight = 100\ndrawSpeed = 3\nreach = 3\ntimeScale = 2\nspeed = 1.5\nnoFog = true\nnoClouds = true\nnoScreenFx = true\nfullbright = true\ntodScale = 3\nfov = 100\nworldSpeed = 1.5\nshotAlways = true\nboneRange = 150\nboxRange = 150\n"
     .. "espCorpse = true\nplrLine = true\nkey_sortInv = F9\nkey_addMark = F10\nkey_freecam = F11\nkey_fcTeleport = F12\nkey_tpCross = F5\n"
-local function world() E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"; E.setup(); E.inHand, E.ground = E.bow, -200; E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true) end
+local function world() E = dofile(HERE .. "/mock.lua"); E.src = HERE .. "/../trainer/IcarusTrainer/"; E.withWorm = true; E.setup(); E.inHand, E.ground = E.bow, -200; E.wolf.Mesh.montage = E.montage("AM_Wolf_Bite", { 1.0 }, true) end
 local function run()
     E.held.ThumbMouseButton = true
     E.load(HERE .. "/out/run_null/IcarusTrainer/", ON); E.tick(330)

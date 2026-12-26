@@ -233,6 +233,11 @@ function E.setup()
     E.wolf.CriticalArea_HeadResist = U({ GetFName = function() return str("CriticalArea_HeadResist") end, K2_GetComponentLocation = function() error("resist area used") end }, "SphereComponent")
     E.wolf.K2_GetComponentsByClass = function(self) self.compCalls = (self.compCalls or 0) + 1; return arr({ self.CapsuleComponent, self.CriticalArea_Head, self.CriticalArea_HeadResist }) end
     E.bear = npc("BP_NPC_Bear_Character_C", 5000, 2500, 0, "Bear", 900, 900, 22, { epic = "Old Grumpy" })
+    -- a cave worm: a pawn of its own, no Mesh, no capsule
+    E.worm = actor("BP_CRE_CaveWorm_C", 4000, 1000, -100, { ActorState = U({ Health = 700, MaxHealth = 800, Armor = 0, CurrentAliveState = 0 }, "ActorState"),
+        CurrentLevel = 17, AISetup = row("Cave_Worm"), EpicCreatureName = FText(""), HeadBone = str("Head"), MainMesh = E.mesh("SK_CRE_CaveWorm", 4000, 1000, -100),
+        TargetActor = me, Mesh = E.null("Worm.Mesh"), CapsuleComponent = E.null("Worm.Capsule"), CurrentTarget = E.null("Worm.CurrentTarget"),
+        CritArea_Mouth = U({ K2_GetComponentLocation = function() return vec(3900, 1000, 300) end }, "StaticMeshComponent") })
     E.dead = npc("BP_NPC_Wolf_Character_C", 2000, 500, 0, "Dead_Wolf", 0, 120, 3, { dead = true })
     E.moa = npc("BP_Mount_Moa_C", 2500, -1500, 0, "Moa", 200, 250, 9)
     E.trader = npc("BP_Mission_Trader_C", 4000, -2500, 0, "Trader", 100, 100, 1)       -- not a GOAP creature: has no AISetup, no EpicCreatureName
@@ -404,6 +409,7 @@ function E.setup()
         PlayerController = { pc },
         IcarusPlayerCharacter = { me, friend },
         IcarusNPCCharacter = { E.wolf, E.bear, E.dead, E.moa, E.trader },
+        IcarusPawn = E.withWorm and { E.worm } or nil,        -- off in the older checks, they count creatures
         IcarusTamingComponent = { E.tameC, E.tameW },
         VoxelResource = { E.iron, E.gold, E.stone, E.minedV, E.pooled },
         ResourceDeposit = { E.deep, E.meta, E.metaE, E.metaH },

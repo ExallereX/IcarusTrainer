@@ -524,6 +524,29 @@ do
     E.st.CurrentAliveState = 0; E.pc.Pawn = E.me; E.tick(300); S.speed = 1; S.keepOxygen = false; E.tick(10)
 end
 
+-- cave worm -----------------------------------------------------------------------
+do
+    local S = T.S
+    S.esp, S.espCreature, S.npcBones, S.npcBox, S.weakSpots, S.cardOn = true, true, true, true, true, true; E.byClass.IcarusPawn = { E.worm }; E.tick(200)
+    check(E.shown():find("Cave Worm  Lv 17"), "worm has no label"); check(E.logHas("worm: Cave Worm %(BP_CRE_CaveWorm_C%), level 17, health 700 / 800, head 400"), "worm log")
+    E.worm.CurrentState = 2; E.tick(200); check(E.logHas("worm state: BP_CRE_CaveWorm_C 2"), "worm state log")
+    check(E.logHas("bones: SK_CRE_CaveWorm"), "worm has no bones")
+    check(#E.touched == 0, "empty property of the worm used: " .. tostring(E.touched[1]))
+    -- aim: body = middle between ground and mouth, head = mouth
+    local all = E.byClass.IcarusNPCCharacter; E.byClass.IcarusNPCCharacter = { E.moa }
+    S.aimOn, S.aimSmooth, S.aimCone, S.aimRange, S.aimLead = true, 0, 40, 100, false; E.tick(300)
+    local function aim(part) S.aimPart = part; E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.held.ThumbMouseButton = nil; E.tick(5); E.held.ThumbMouseButton = true; E.tick(20); return E.ctrl end
+    local c = aim(1); check(near(c.Yaw, math.deg(math.atan(1000, 3950)), 0.2) and near(c.Pitch, math.deg(math.atan(100, 4074.6)), 0.2), "worm body: " .. c.Yaw .. " " .. c.Pitch)
+    c = aim(2); check(near(c.Yaw, math.deg(math.atan(1000, 3900)), 0.2) and c.Pitch > 4, "worm head: " .. c.Yaw .. " " .. c.Pitch)
+    E.worm.ActorState.CurrentAliveState = 1; E.tick(100); c = aim(2); check(c.Yaw == 0 and not E.shown():find("Cave Worm"), "dead worm is still a target")
+    E.worm.ActorState.CurrentAliveState = 0
+    -- somebody else's mount as a client: no taming component there, still never a target
+    E.byClass.IcarusTamingComponent = {}; E.byClass.IcarusPawn = nil; local ml = E.moa.loc; E.moa.loc = E.vec(3000, 300, 0); E.tick(300)
+    c = aim(1); check(c.Yaw == 0, "aims at a mount: " .. c.Yaw)
+    E.byClass.IcarusTamingComponent = { E.tameC, E.tameW }; E.moa.loc = ml
+    E.held.ThumbMouseButton = nil; S.aimOn, S.aimPart, S.aimSmooth, S.aimLead = false, 1, 80, true; E.byClass.IcarusNPCCharacter, E.byClass.IcarusPawn = all, nil; E.tick(200)
+end
+
 -- the overlay goes away while a menu of the game is open ------------------------
 do
     local S = T.S
@@ -566,7 +589,7 @@ do
     end
     local seen = 0
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
-        E.AUTH = auth; S.menuSize = size; S.profile = "Default"; S.holdTime = 0.8; E.tick(5)
+        E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
         for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
             menu(tab); E.tick(5)
             local b, win, z = boxes(), T.M.win, nil
@@ -588,7 +611,7 @@ do
         end
     end end
     check(seen > 1000, "too few texts checked: " .. seen)
-    E.AUTH = true; S.menuSize = 13; S.holdTime = 1; S.profile = ""; E.tick(10)
+    E.AUTH = true; S.menuSize = 13; S.holdTime = 1; S.profile, S.profiles = "", ""; E.tick(10)
 end
 
 -- any key -------------------------------------------------------------------
@@ -624,7 +647,23 @@ end
 -- keybinds, profiles, reload ------------------------------------------------
 E.press("F6"); E.tick(30); check(not E.shown():find("Conifer Wolf  Lv"), "F6 off"); E.press("F6"); E.tick(150)
 check(E.shown():find("Conifer Wolf  Lv"), "F6 on")
-menu("Settings"); E.type("mine"); E.press("RETURN"); E.tick(5); check(E.find("^ACTIVE$"), "profile"); close()
+menu("Settings"); E.type("mine"); E.press("RETURN"); E.tick(5); check(T.S.profile == "Mine", "profile: " .. tostring(T.S.profile) .. " / " .. tostring(T.S.profiles))
+do -- Save button in the row
+    local f = function(n) local h = io.open(HERE .. "/out/run/IcarusTrainer/profile_" .. n .. ".txt"); local s = h and h:read("a") or ""; if h then h:close() end; return s end
+    local function btn(row, label)                                 -- the button of that label in the row of that profile
+        local r = assert(E.find("^" .. row .. "$"), row)
+        for _, w in ipairs(E.widgets) do
+            if w.vis == 3 and w.text == label and w.slotRef and w.slotRef.pos and math.abs(w.slotRef.pos.Y - r.slotRef.pos.Y) < 3 then E.click(w.slotRef.pos.X, w.slotRef.pos.Y); E.tick(3); return true end
+        end
+        return false
+    end
+    T.S.espMax = 45; check(btn("Mine", "Save"), "no Save button"); check(f("Mine"):find("espMax = 45"), "Save does not write the profile")
+    E.type("other"); E.press("RETURN"); E.tick(5); check(T.S.profile == "Other", "second profile")
+    T.S.espMax = 70; check(btn("Mine", "Save") and f("Mine"):find("espMax = 45") and btn("Mine", "Sure?"), "another profile is overwritten without asking")
+    check(f("Mine"):find("espMax = 70") and T.S.profile == "Mine", "second click does not save")
+    T.S.espMax = 20; check(btn("Mine", "Load") and T.S.espMax == 70, "Load after Save"); T.S.espMax = 60
+end
+close()
 T.S.speed, T.S.noFog, T.S.todScale, T.S.fullbright, T.S.worldSpeed = 2, true, 3, true, 1.5; E.tick(40)
 check(E.mv.MaxWalkSpeed == 600 and not E.sky.ExponentialHeightFog.bVisible, "before reload")
 menu(); E.clickText("^Reload trainer$"); E.tick(1)
