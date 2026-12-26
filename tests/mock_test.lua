@@ -736,6 +736,65 @@ do
     E.tick(700); S.itemOk, S.itemKick = false, false; E.press("DEL"); E.AUTH = true; bag.CurrentWeight = w0; close(); E.tick(10)
 end
 
+-- aim with a gun: measuring, running target, ping ---------------------------------
+do
+    local S, SH, w = T.S, T.SHOT, E.wolf
+    local all, old, auth, oldP = E.byClass.IcarusNPCCharacter, w.loc, E.AUTH, S.aimPart
+    E.byClass.IcarusNPCCharacter = { w }
+    S.wallShot, S.gunSpeed, S.gunDmg, S.drawSpeed, S.shotPath = false, 1, 1, 1, false
+    E.inHand = E.rifle or E.inHand
+    local gun = E.gun or E.rifle or E.bow
+    E.inHand = gun; E.camRot = { Pitch = 0, Yaw = 0, Roll = 0 }
+    S.aimOn, S.aimLead, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange, S.aimExtra = true, true, 1, 0, 40, 100, 0
+    w.loc = E.vec(3000, 0, 0); E.tick(100)
+    local name = SH.name
+    SH.load()[name] = nil
+    local fc = SH.ctl
+    local n = 0
+    local function shot(v, who, hit, impulse)
+        n = n + 1
+        local o = E.actor("BP_Bullet_C", 900, 0, 0)
+        local b = E.U({ FiringPlayer = who, HasValidHit = hit or false, HasRicocheted = false, NumBounces = 0, FireData = { Impulse = E.vec(impulse or 600, 0, 0), TimeFired = n }, CachedBallisticData = { Weight = 0.0035, GravityScale = 1 } }, "BP_BallisticBehaviour_Base_C")
+        o.K2_GetComponentsByClass = function() return E.arr({ b }) end
+        E.byClass.IcarusProjectileComponent = { E.U({ Velocity = E.vec(v, 0, 0), ProjectileGravityScale = 1, GetOwner = function() return o end }, "IcarusProjectileComponent") }
+        fc.LastFireTime = (fc.LastFireTime or 0) + 1; E.tick(30); E.byClass.IcarusProjectileComponent = nil; E.tick(5)
+    end
+    local function speed() local d = SH.load()[name]; return d and d.k * SH.force end
+    shot(4005, E.friend); check(not speed(), "a friend's bullet was measured")
+    shot(4005, E.me, true); check(near(speed() or 0, 600 / 0.0035, 200), "own bullet after its hit: " .. tostring(speed()))
+    shot(4005, E.me); check(near(speed(), 600 / 0.0035, 200) and E.logHas("known, ignored"), "slow bullet replaced the measurement (log of 25 Dec): " .. speed())
+    shot(150000, E.me); check(near(speed(), 150000, 200), "real shot not taken over")
+    -- old file: thrown away
+    local f = io.open(SH.file, "w"); f:write(name .. "|6.675000|1.0000|600.00\n"); f:close(); SH.db = nil; check(not SH.load()[name], "old measurement still used"); SH.db = nil
+    shot(150000, E.me); SH.db = nil; check(near(speed(), 150000, 200), "new file not read back")
+    -- running target, 6 m/s across, smoothing 80 and 95: the view stays on it
+    local function run(steps, before)
+        local y = -900
+        E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; w.vel = E.vec(0, 600, 0); w.loc = E.vec(3000, y, 0); E.held.ThumbMouseButton = nil; E.tick(20); E.held.ThumbMouseButton = true
+        for _ = 1, steps do y = y + 30; w.loc = E.vec(3000, y, 0); E.tick(1) end
+        return E.ctrl.Yaw, y
+    end
+    E.AUTH = true
+    for _, sm in ipairs({ 0, 80, 95 }) do
+        S.aimSmooth = sm
+        local yaw, y = run(sm == 95 and 100 or 60)
+        local want = math.deg(math.atan(y + 600 * 0.02, 3000))
+        check(near(yaw, want, sm == 95 and 0.5 or 0.35), "behind a running animal, smoothing " .. sm .. ": " .. yaw .. " wanted " .. want)
+    end
+    -- client: one ping ahead; extra lead on top; host: no ping
+    S.aimSmooth = 0; E.me.PlayerState.Ping = 25; E.AUTH = false; E.tick(40)
+    local yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.12, 3000)), 0.35), "ping not counted: " .. yaw)
+    S.aimExtra = 100; yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.22, 3000)), 0.35), "extra lead: " .. yaw); S.aimExtra = 0
+    E.AUTH = true; E.tick(40); yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.02, 3000)), 0.35), "ping as host: " .. yaw)
+    -- moved by its animation: the velocity reads 0
+    y = -900; w.vel = E.vec(0, 0, 0); E.held.ThumbMouseButton = nil; E.tick(20); E.AUTH = false; E.tick(40); E.held.ThumbMouseButton = true
+    for _ = 1, 60 do y = y + 30; w.loc = E.vec(3000, y, 0); E.tick(1) end
+    check(near(E.ctrl.Yaw, math.deg(math.atan(y + 600 * 0.12, 3000)), 0.4), "way of the animal not used: " .. E.ctrl.Yaw)
+    fc.LastFireTime = fc.LastFireTime + 1; E.tick(40); check(E.logHas("aim shot: .* target %d%.%d m/s, .* ping 100 ms, .*health"), "no log of the shot")
+    E.held.ThumbMouseButton = nil; w.vel, w.loc = nil, old; E.byClass.IcarusNPCCharacter = all; E.AUTH = auth; E.me.PlayerState.Ping = nil; E.inHand = nil
+    S.aimOn, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange = false, oldP, 80, 12, 80; E.tick(60)
+end
+
 -- currencies ------------------------------------------------------------------------
 do
     local C, S = T.UI.CUR, T.S

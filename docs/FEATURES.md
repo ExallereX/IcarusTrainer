@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.13.0)
+# IcarusTrainer - features (0.13.1)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -20,7 +20,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Bonuses | Orbital exchange: add Ren, Exotics, Stabilized Exotics, Legendary Biomass, Uranium Rods to your own Profile.json (max 1,000,000), two clicks, undo | all, own save | `currencies:` |
 | Combat | Attack timer: `atkTimer` (time in the name), `atkRing` (closing ring + countdown, screen edge when it is beside or behind you), 6 nearest creatures | all | `attack: montage`, `attack shown:` |
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
-| Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default | all | `aim:` |
+| Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default; lead, drop and ping `aimLead`, `aimExtra` 0 - 250 ms | all | `aim:`, `aim shot:` |
 | Combat | Creature movement line | all | |
 | Player | Whole game speed | host, solo: everyone; client: own side only | `whole game speed:` |
 | Info | Background strength of both panels (`infoBg`, 80) | all | |

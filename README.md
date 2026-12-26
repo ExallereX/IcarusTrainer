@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.13.1** aim with guns: the bullet speed is no longer taken from a bullet after its hit, an old one or a friend's (log of 25 Dec: the same pistol 171423, then 4005 cm/s), old measurements are thrown away; the view follows a running target in full and only smooths the rest; as a client one ping of lead, slider "Extra lead"; log lines `aim shot:`. Not run in the game yet.
 - **0.13.0** category buttons above the item grid, taken from the game's own field guide (names, order); if the game does not answer, sorted by the item data. Not run in the game yet.
 - **0.12.0** tab Items rebuilt like the block picker of MCU: grid with the pictures and names of the game, search by name or id, favourites only, scroll bar, chosen item with weight and stack below, Enter gives. Item requests as a client confirmed in game with 0.11.0; grid and pictures confirmed in game (user, 26 Dec).
 - **0.11.0** tab Items: the game's own item list with search, amount 1 / 10 / 100 and favourites; each request is `OnServer_AddItem` with the row of the item table. As a client one test item is sent first and the rest after 10 s. Free repair is host / solo only now: in the log of 26 Dec the server ignored every request of a client. Not run in the game yet.

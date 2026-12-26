@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.13.0"
+local VERSION = "0.13.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -66,7 +66,7 @@ local S = {
     curSel = 1, curAdd = 1000,
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
-    aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimWalls = true,
+    aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimExtra = 0, aimWalls = true,
     -- navigation
     freecam = false, fcSpeed = 10, fcLook = 1.0, tpClient = true, tpAsk = false, tpRange = 500, marksOn = true, markRange = 5000, deathMark = true,
     -- world
@@ -2888,9 +2888,11 @@ function SHOT.load()
     SHOT.db = {}
     local f = io.open(SHOT.file, "r")
     if f then
+        local good = false
         for l in f:lines() do
+            if l == "v2" then good = true end                    -- older files may hold bullets that were measured after a hit
             local w, k, g, m = l:match("^(.-)|([%d%.e%-]+)|([%d%.e%-]+)|([%d%.e%-]+)")
-            if w and tonumber(k) then SHOT.db[w] = { k = tonumber(k), g = tonumber(g), max = tonumber(m) } end
+            if good and w and tonumber(k) then SHOT.db[w] = { k = tonumber(k), g = tonumber(g), max = tonumber(m) } end
         end
         f:close()
     end
@@ -2899,6 +2901,7 @@ end
 function SHOT.save()
     local f = io.open(SHOT.file, "w")
     if not f then return end
+    f:write("v2\n")
     for w, d in pairs(SHOT.db) do f:write(string.format("%s|%.6f|%.4f|%.2f\n", w, d.k, d.g, d.max or 0)) end
     f:close()
 end
@@ -2981,7 +2984,7 @@ function SHOT.tick(pc, pawn, now)
         -- a shot: the fire time of the weapon changed; look for the projectile a few times
         local lf
         if className(c):lower():find("firecontroller") then lf = tonumber(c.LastFireTime) else lf = tonumber(c.FireTime) end
-        if lf and SHOT.last and lf ~= SHOT.last then SHOT.seek = { n = 0, at = now, force = SHOT.used or SHOT.force } end
+        if lf and SHOT.last and lf ~= SHOT.last then SHOT.seek = { n = 0, at = now, force = SHOT.used or SHOT.force }; UI.AIM.fired(now) end
         SHOT.last = lf
         SHOT.used = SHOT.force
         local aim = S.shotAlways
@@ -2993,23 +2996,53 @@ function SHOT.tick(pc, pawn, now)
     if q and now >= q.at and now >= ESP.nextSearch and not ESP.J then
         q.n, q.at = q.n + 1, now + 0.1
         ESP.nextSearch = now + CFG.SEARCH_GAP
-        if SHOT.learn(q) or q.n >= 3 then SHOT.seek = nil end
+        if SHOT.learn(q, pawn) or q.n >= 3 then SHOT.seek = nil end
     end
 end
-function SHOT.learn(q)
-    local best, bd
+-- A rifle bullet is gone after a frame or two, so the search often finds something else: a bullet after its hit, an old
+-- one, a friend's. Counted is only a shot of your own that has not hit anything yet; if there is none, launch
+-- impulse / weight of your newest shot (both stay readable after the hit).
+function SHOT.learn(q, pawn)
+    local best, bd, calc, ct
+    local mine = addr(pawn)
     for _, p in ipairs(FindAllOf("IcarusProjectileComponent") or {}) do
         if valid(p) then pcall(function()
-            local v = p.Velocity
-            local sp = vlen(v.X, v.Y, v.Z)
-            if sp < 300 or (v.X * Cam.fx + v.Y * Cam.fy + v.Z * Cam.fz) / sp < 0.9 then return end
             local o = p:GetOwner()
             if not valid(o) then return end
+            local b
+            pcall(function() b = toList(o:K2_GetComponentsByClass(lib("/Script/Icarus.BallisticComponent")))[1] end)
+            b = b and valid(b) and b or nil
+            local who = b and (UI.sub(b, "FiringPlayer") or UI.sub(b, "FiringActor"))
+            local own = who and addr(who) == mine
+            if who and not own then return end
+            local hitYet = false
+            if own then
+                pcall(function() hitYet = UI.yes(b.HasValidHit) or UI.yes(b.HasRicocheted) or (tonumber(b.NumBounces) or 0) > 0 end)
+                pcall(function()
+                    local f, d = b.FireData, b.CachedBallisticData
+                    local t, w = tonumber(f.TimeFired) or 0, tonumber(d.Weight) or 0
+                    local sp = w > 0 and vlen(f.Impulse.X, f.Impulse.Y, f.Impulse.Z) / w or 0
+                    if sp > 2000 and sp < 300000 and (not ct or t > ct) then calc, ct = { sp = sp, g = tonumber(d.GravityScale) or 1 }, t end
+                end)
+            end
+            local v = p.Velocity
+            local sp = vlen(v.X, v.Y, v.Z)
+            if hitYet or sp < 300 or (v.X * Cam.fx + v.Y * Cam.fy + v.Z * Cam.fz) / sp < 0.9 then return end
             local x, y, z = actorLoc(o)
-            local dist = x and vlen(x - Cam.x, y - Cam.y, z - Cam.z) or 1e9
-            if dist < 60000 and (not bd or dist < bd) then best, bd = { sp = sp, g = tonumber(p.ProjectileGravityScale) or 1 }, dist end
+            if not x then return end
+            local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
+            local dist = vlen(dx, dy, dz)
+            if not own and dist > 500 and (dx * Cam.fx + dy * Cam.fy + dz * Cam.fz) / dist < 0.98 then return end      -- not from here
+            if dist < 60000 and (not bd or dist < bd) then best, bd = { sp = sp, g = tonumber(p.ProjectileGravityScale) or 1, own = own }, dist end
         end) end
     end
+    if best and calc then logOnce("shotcmp" .. tostring(SHOT.name), "shot: %s seen at %.0f cm/s, impulse / weight gives %.0f", tostring(SHOT.name), best.sp, calc.sp) end
+    local old = SHOT.load()[SHOT.name]
+    if best and q.force and old and best.sp < old.k * q.force * 0.7 and not SHOT.charged then      -- a gun does not get slower by itself
+        logOnce("shotslow" .. tostring(SHOT.name), "shot: %s seen at %.0f cm/s, %.0f known, ignored", tostring(SHOT.name), best.sp, old.k * q.force)
+        best = nil
+    end
+    if not best and calc and not old then best = calc end
     if not best or not q.force then return false end
     local known = SHOT.load()[SHOT.name]
     if UI.GUN.A and UI.GUN.A.force and (UI.GUN.A.now ~= UI.GUN.A.force or UI.GUN.A.slow or UI.GUN.A.seek) then return true end      -- changed speed: no measurement
@@ -3068,7 +3101,52 @@ ESP.extra[#ESP.extra + 1] = SHOT.draw
 -- Wild creatures only: no players, no tames, no traders. Only the key of the target is kept,
 -- the actor comes from the creature list (dropped on every world change) and is checked each frame.
 ------------------------------------------------------------------------------
-UI.AIM = { next = 0 }
+UI.AIM = { next = 0, shots = 0 }
+-- Speed of the target. An animal that is moved by its animation can report 0, then the way it really went counts.
+function UI.AIM.speed(e, now)
+    local A = UI.AIM
+    local vx, vy, vz = 0, 0, 0
+    pcall(function() local v = e.actor:GetVelocity(); vx, vy, vz = v.X, v.Y, v.Z end)
+    local x, y, z = actorLoc(e.actor)
+    if not x then return vx, vy, vz end
+    local H = A.hist
+    if not H or H.key ~= e.key then H = { key = e.key }; A.hist = H end
+    H[#H + 1] = { t = now, x = x, y = y, z = z }
+    while #H > 2 and now - H[2].t >= 0.2 do table.remove(H, 1) end
+    local o = H[1]
+    if now - o.t >= 0.1 and now - o.t < 0.5 and vlen(vx, vy, 0) < 50 then
+        local d = now - o.t
+        local wx, wy = (x - o.x) / d, (y - o.y) / d
+        if vlen(wx, wy, 0) > 100 and vlen(wx, wy, 0) < 3000 then return wx, wy, 0 end
+    end
+    return vx, vy, vz
+end
+-- As a client the host fires the bullet, and what you see of the animal is older than what the host has:
+-- both ways together are one ping. Unreal keeps it in steps of 4 ms.
+function UI.AIM.lag(pawn, now)
+    local A = UI.AIM
+    if now >= (A.pingAt or 0) then
+        A.pingAt, A.ping = now + 1, 0
+        if not hasAuth(pawn) then
+            local ps = UI.sub(pawn, "PlayerState")
+            if ps then pcall(function() A.ping = clamp((tonumber(ps.Ping) or 0) * 0.004, 0, 0.4) end) end
+        end
+    end
+    return A.ping + S.aimExtra / 1000
+end
+function UI.AIM.health(key)
+    for _, e in ipairs(ESP.npcs or {}) do if e.key == key and valid(e.actor) then
+        local h
+        pcall(function() h = tonumber(UI.sub(e.actor, "ActorState").Health) end)
+        return h
+    end end
+end
+function UI.AIM.fired(now)                                       -- for the log: the first 40 aimed shots and what they did
+    local A = UI.AIM
+    if not A.key or not A.info or A.proof or A.shots >= 40 then return end
+    A.shots = A.shots + 1
+    A.proof = { key = A.key, at = now + 1, hp = A.health(A.key), txt = A.info }
+end
 function UI.AIM.point(e, part)
     local a = e.actor
     part = part or S.aimPart
@@ -3128,6 +3206,10 @@ function UI.AIM.tick(pc, pawn, now)
     if S.aimPart == 3 then S.aimPart = 2 end                     -- "weak spot" of 0.3.x
     local dt = clamp(now - (A.last or now), 0, 0.1)
     A.last = now
+    if A.proof and now >= A.proof.at then
+        log("aim shot: %s, health %s -> %s", A.proof.txt, tostring(A.proof.hp), tostring(A.health(A.proof.key)))
+        A.proof = nil
+    end
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
     if UI.yes(pc.bShowMouseCursor) then A.key = nil; return end   -- inventory, map
     if not Cam.update(pc) then return end
@@ -3144,26 +3226,39 @@ function UI.AIM.tick(pc, pawn, now)
     local x, y, z = A.point(e)
     if not x then return end
     local d = SHOT.ctl and SHOT.name and SHOT.load()[SHOT.name]
-    if S.aimLead and d and SHOT.force and d.k * SHOT.force > 0 then                        -- measured weapon: flight time and drop
-        local sp, vx, vy, vz = SHOT.aimForce(d) * d.k, 0, 0, 0
-        pcall(function() local v = e.actor:GetVelocity(); vx, vy, vz = v.X, v.Y, v.Z end)
+    local flight, lag, vx, vy, vz = 0, 0, 0, 0, 0
+    if S.aimLead and SHOT.ctl then                               -- flight time and drop (measured weapon), ping
+        vx, vy, vz = A.speed(e, now)
+        lag = A.lag(pawn, now)
+        local sp = d and SHOT.force and SHOT.aimForce(d) * d.k or 0
+        local px, py, pz, g = x + vx * lag, y + vy * lag, z + vz * lag, 0
         if sp > 300 then
-            local px, py, pz, t = x, y, z, 0
             for _ = 1, 3 do
-                t = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 3)
-                px, py, pz = x + vx * t, y + vy * t, z + vz * t + 490 * d.g * t * t
+                flight = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 3)
+                g = 490 * d.g * flight * flight
+                px, py, pz = x + vx * (flight + lag), y + vy * (flight + lag), z + vz * (flight + lag) + g
             end
-            x, y, z = px, py, pz
         end
+        x, y, z = px, py, pz
     end
     local dx, dy, dz = x - Cam.x, y - Cam.y, z - Cam.z
     local flat = vlen(dx, dy, 0)
     if flat < 20 then return end
     local r = pc:GetControlRotation()
     local cp, cy = (r.Pitch + 180) % 360 - 180, r.Yaw
-    local ep = math.deg(math.atan(dz, flat)) - cp
-    local ey = (math.deg(math.atan(dy, dx)) - cy + 180) % 360 - 180
+    local wp, wy = math.deg(math.atan(dz, flat)), math.deg(math.atan(dy, dx))
+    -- the movement of the target is followed in full, only the rest is smoothed: else the aim stays behind a running animal
+    local W = A.want
+    if W and W.key == A.key and now - W.t < 0.2 then
+        local mp, my = wp - W.p, (wy - W.y + 180) % 360 - 180
+        if math.abs(mp) < 6 and math.abs(my) < 6 then cp, cy = cp + mp, cy + my end
+    end
+    A.want = { key = A.key, t = now, p = wp, y = wy }
+    local ep = wp - cp
+    local ey = (wy - cy + 180) % 360 - 180
     local k = 1 - (S.aimSmooth / 100) ^ (dt * 60)                 -- same speed at every frame rate
+    A.info = string.format("%s with %s at %.0f m, target %.1f m/s, flight %.3f s, ping %.0f ms, off by %.1f deg", tostring(e.cn), tostring(SHOT.name), vlen(dx, dy, dz) / 100,
+        vlen(vx, vy, vz) / 100, flight, lag * 1000, vlen(ep, ey, 0) * (1 - k))
     pc:SetControlRotation({ Pitch = clamp(cp + ep * k, -89, 89), Yaw = cy + ey * k, Roll = 0 })
 end
 
@@ -4573,7 +4668,8 @@ local function cardsFor(id)
                 { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
                 { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
                 { t = "toggle", k = "aimWalls", label = "Only creatures in sight" },
-                { t = "toggle", k = "aimLead", label = "Lead and drop (measured weapons)" },
+                { t = "toggle", k = "aimLead", label = "Lead, drop and ping" },
+                { t = "slider", k = "aimExtra", label = "Extra lead", min = 0, max = 250, step = 10, fmt = "%d ms" },
                 { t = "text", text = function() return "Key: " .. M.keyLabel(S.key_aim) .. " (change it in Keybinds). 0% = instant." end },
             } },
             { title = "HEAD", items = {
@@ -5593,6 +5689,7 @@ function UI.onMapChange(why)
     PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
     PM.bs, PM.over, PM.heavy, PM.H, PM.moving, PM.ot, PM.otAt, PM.pullOwn = nil, 1, nil, {}, false, false, nil, nil
     UI.AIM.key, UI.AIM.next = nil, 0
+    UI.AIM.proof, UI.AIM.want, UI.AIM.hist, UI.AIM.pingAt = nil, nil, nil, nil
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
     UI.GUN.A, UI.GUN.T, UI.GUN.proof, UI.GUN.next = nil, nil, nil, 0
