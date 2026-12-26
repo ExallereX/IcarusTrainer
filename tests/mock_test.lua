@@ -672,9 +672,44 @@ do
     E.noFix = true; D.Value = 100; E.tick(1000); check(px.fix == 6 and E.logHas("NOT repaired"), "tries: " .. px.fix); E.noFix = nil
     -- an item without durability
     E.inHand = E.bow; E.tick(100); check(px.fix == 6, "asked for a bow without durability")
-    -- as a client: safe after 15 s
-    E.AUTH, E.inHand, S.repairOk = false, E.pick, false; D.Value = 100; E.tick(100); check(px.fix == 7 and not S.repairOk, "client"); E.tick(300); check(S.repairOk, "client not marked as safe")
-    S.repairOn, S.repairOk = false, false; E.AUTH = true; E.inHand = nil; D.Value = 900; E.tick(20)
+    -- as a client: the server ignores it (log of 26 Dec), so nothing is sent
+    E.AUTH, E.inHand = false, E.pick; D.Value = 100; E.tick(200); check(px.fix == 6, "client sends a repair")
+    menu("Weapons"); E.tick(5); check(E.shown():find("Host or solo only: as client"), "client text"); E.clickText("^Repair now$"); E.tick(60); check(px.fix == 6, "client button"); close()
+    S.repairOn = false; E.AUTH = true; E.inHand = nil; D.Value = 900; E.tick(20)
+end
+
+-- item spawner ----------------------------------------------------------------------
+do
+    local S, bag = T.S, E.me.BackpackInventory
+    local w0 = bag.CurrentWeight
+    local function btn(label, n) E.click(E.find("^" .. label .. "$").slotRef.pos.X + 2, E.find("^" .. (n or label) .. "$").slotRef.pos.Y) end
+    menu("Items"); E.tick(20); check(E.logHas("items: 34 names read"), "list"); check(E.itemReads == 1, "list read " .. E.itemReads .. " times")
+    check(E.shown():find("Page 1 of 5, 34 items"), "whole list"); E.clickText("^Previous page$"); E.tick(5); check(E.shown():find("Page 5 of 5"), "previous page")
+    E.type("pick"); E.tick(5); local s = E.shown(); check(s:find("Iron Pickaxe") and s:find("Stone Pickaxe") and s:find("Pickaxe Rack") and not s:find("Metal Part"), "search")
+    check(E.find("^Pickaxe Rack$").slotRef.pos.Y < E.find("^Iron Pickaxe$").slotRef.pos.Y, "names that start with it come first")
+    E.type(" iron"); E.tick(5); check(E.shown():find("Iron Pickaxe") and not E.shown():find("Stone Pickaxe"), "two words")
+    check(not E.shown():find("Next page"), "one page"); E.press("DEL"); E.type("metal"); E.tick(5); check(E.shown():find("Page 1 of 4, 30 items"), "pages")
+    E.clickText("^Next page$"); E.tick(5); check(E.shown():find("Page 2 of 4"), "next page"); E.press("DEL"); E.type("zzz"); E.tick(5); check(E.shown():find("No item with this name"), "no hit")
+    E.press("RETURN"); check(E.shown():find("No item with this name"), "enter"); E.press("DEL"); E.type("iron p"); E.tick(5)
+    -- host: one, then ten, each row handed over whole
+    E.AUTH = true; E.tick(5); btn("Give"); E.tick(60); check(#E.given == 1 and E.given[1] == "Iron_Pickaxe" and E.logHas("items: Iron_Pickaxe arrived as host, bags"), "one item: " .. #E.given)
+    E.clickText("^10$"); E.tick(3); btn("Give"); E.tick(400); check(#E.given == 11, "ten items: " .. #E.given); check(E.shown():find("Iron Pickaxe: 10 sent"), "text")
+    -- favourites stay after a search is cleared, and are not part of a profile
+    btn("Fav"); E.tick(5); check(S.itemFav == "Iron_Pickaxe" and E.shown():find("Unfav"), "favourite"); E.press("DEL"); E.type("wood"); E.tick(5); check(E.shown():find("Iron Pickaxe"), "favourite not listed")
+    btn("Unfav"); E.tick(5); check(S.itemFav == "", "favourite not removed"); E.press("DEL"); E.type("iron p")
+    -- stop
+    E.clickText("^100$"); E.tick(3); btn("Give"); E.tick(60); local n = #E.given; E.clickText("^Stop$"); E.tick(100); check(n > 11 and #E.given <= n + 1, "stop: " .. n .. " " .. #E.given)
+    -- client: one item, ten seconds, then the rest; the next job does not wait
+    S.itemN = 10; E.AUTH, S.itemOk = false, false; E.given = {}; E.tick(5); btn("Give"); E.tick(100); check(#E.given == 1, "client: not only a test item " .. #E.given)
+    check(E.shown():find("First item sent"), "waiting text"); E.tick(1100); check(#E.given == 10 and S.itemOk and E.logHas("arrived as client"), "client: " .. #E.given)
+    -- a server that ignores it: stop, and it does not count as safe
+    E.noItem = true; S.itemOk = false; E.given = {}; btn("Give"); E.tick(900); check(#E.given == 1 and not S.itemOk and E.logHas("no weight gained"), "ignored: " .. #E.given)
+    S.itemOk = true; E.given = {}; btn("Give"); E.tick(900); check(#E.given == 5, "ignored, known server: " .. #E.given); E.noItem = nil
+    -- UE4SS cannot hand the data over
+    E.itemErr = true; E.given = {}; btn("Give"); E.tick(100); check(#E.given == 1 and E.logHas("items: request failed"), "error: " .. #E.given); E.itemErr = nil
+    -- after a kick the first click only asks
+    S.itemOk, S.itemKick, S.itemN = false, true, 1; E.given = {}; btn("Give"); E.tick(30); check(#E.given == 0, "no question after a kick"); btn("Give"); E.tick(30); check(#E.given == 1, "second click")
+    E.tick(700); S.itemOk, S.itemKick = false, false; E.press("DEL"); E.AUTH = true; bag.CurrentWeight = w0; close(); E.tick(10)
 end
 
 -- currencies ------------------------------------------------------------------------
@@ -748,7 +783,7 @@ do
     local seen = 0
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
         E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
-        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
+        for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Items", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
             menu(tab); T.M.fullH = 0; E.tick(5); check(T.M.fullH <= 850, tab .. ": cards run into the footer, " .. T.M.fullH)
             local b, win, z = boxes(), T.M.win, nil
             for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end

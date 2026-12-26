@@ -372,6 +372,19 @@ function E.setup()
         Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
     E.pc = pc
+    -- item table (asset): 30 metals and some others; the request takes a row as a whole
+    local tbl, names = "/Game/Mock/D_ItemTemplate.D_ItemTemplate", { "None", "Wood", "Stone_Pickaxe", "Iron_Pickaxe", "Pickaxe_Rack" }
+    for i = 1, 30 do names[#names + 1] = "Metal_Part_" .. i end
+    local rows = {}
+    for _, n in ipairs(names) do rows[n] = { __row = n } end
+    E.items = E.items or U({ GetFullName = function() return "ItemTemplateTable " .. tbl end, GetRowNames = function() E.itemReads = (E.itemReads or 0) + 1; return names end,
+        FindRow = function(_, n) assert(type(n) == "string"); return rows[n] end }, "ItemTemplateTable")
+    E.given = {}
+    pc.OnServer_AddItem = function(_, r)
+        E.given[#E.given + 1] = assert(r.__row, "not a table row")
+        if E.itemErr then error("cannot pass struct") end
+        if not E.noItem then local b = me.BackpackInventory; b.CurrentWeight = (tonumber(b.CurrentWeight) or 0) + 500 end
+    end
 
     -- libraries
     local wll = U({}, "WidgetLayoutLibrary")
@@ -483,12 +496,13 @@ end
 
 function StaticFindObject(p)
     if E.objects[p] then return E.objects[p] end
+    if E.items and p == E.items:GetFullName():match("%s(.+)$") then return E.items end
     if p:match("^/Script/UMG%.") then return U({ __path = p }, "Class") end
     return nil
 end
 E.searches = {}
 function FindAllOf(c) E.searches[#E.searches + 1] = { c, E.t }; return E.byClass[c] end
-function FindFirstOf(c) return E.byClass[c] and E.byClass[c][1] or nil end
+function FindFirstOf(c) if c == "ItemTemplateTable" then return E.items end return E.byClass[c] and E.byClass[c][1] or nil end
 
 Key = {}
 for _, k in ipairs({ "LEFT_MOUSE_BUTTON", "INS", "F8", "UP_ARROW", "DOWN_ARROW", "PAGE_UP", "PAGE_DOWN", "LEFT_ARROW",

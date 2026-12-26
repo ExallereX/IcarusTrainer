@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.10.0"
+local VERSION = "0.11.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,7 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
-    repairOn = false, repairAt = 80, repairOk = false, repairKick = false,
+    repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false,
     mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
@@ -3226,6 +3226,7 @@ local TABS = {
     { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, bow, shot path and durability" },
     { id = "info",     name = "Info",       title = "Stats with time left and the creature card" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
+    { id = "items",    name = "Items",      title = "Give yourself items: search, amount and favourites" },
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
@@ -3233,7 +3234,7 @@ local TABS = {
     { id = "settings", name = "Settings",   title = "Profiles, interface and reset" },
 }
 local M = { open = false, tab = 1, focus = 0, auth = false, keyQ = {}, anim = {}, dt = 0, openT = 0, closeT = nil,
-            tabT = 0, profName = "", markName = "", confirm = nil, confirmT = 0 }
+            tabT = 0, profName = "", markName = "", itemName = "", confirm = nil, confirmT = 0 }
 local LH = { LINE = 17, TOGGLE = 31, SLIDER = 48, SEGLABEL = 24, SEGROW = 32, BUTTON = 38, TEXT = 22, LEGEND = 22, CARD_HEAD = 42, CARD_PAD = 14 }
 M.LH = LH
 
@@ -3264,7 +3265,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { repairOk = true, repairKick = true, mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { itemFav = true, itemOk = true, itemKick = true, mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -3562,12 +3563,11 @@ function UI.FIX.tick(pc, me, now)
     if not S.repairOn and not F.req and not F.job then F.I = nil; return end
     if now < F.next then return end
     F.next = now + 0.25
-    local auth = hasAuth(me)
-    if not auth and F.first and not S.repairOk and now - F.first > 15 then
-        S.repairOk, S.repairKick = true, false
-        saveSoon(); log("repair as client: still connected 15 s after the first request")
+    if not hasAuth(me) then                                      -- 0.10.0 log, 26 Dec: a server ignores the request of a client
+        if F.req then toast("Repair works only as host or solo") end
+        F.I, F.job, F.req = nil, nil, nil
+        return
     end
-    F.auth = auth
     local I = UI.FIX.read(me)
     if not I or not F.I or F.I.key ~= I.key then F.held, F.bad = now, 0 end
     F.I = I
@@ -3575,14 +3575,14 @@ function UI.FIX.tick(pc, me, now)
     if J then
         if I and I.key == J.key and I.now and I.now >= J.want * 0.98 then
             F.job, F.bad = nil, 0
-            logOnce("fixok" .. J.name .. tostring(auth), "repair: %s %d -> %d of %d after %.1f s", J.name, J.was, I.now, J.want, now - J.t)
+            logOnce("fixok" .. J.name, "repair: %s %d -> %d of %d after %.1f s", J.name, J.was, I.now, J.want, now - J.t)
             if J.byKey then toast(J.name .. " repaired") end
         elseif now > J.t + 2.5 then
             F.job = nil
             if I and I.key == J.key then
                 F.bad = F.bad + 1
                 logOnce("fixbad" .. J.name .. F.bad, "repair: %s NOT repaired, %d -> %s, wanted %d", J.name, J.was, tostring(I.now), J.want)
-                if J.byKey then toast("Repair: the server did not confirm it") end
+                if J.byKey then toast("Repair: the game did not change the durability") end
             end
         end
         return
@@ -3604,24 +3604,18 @@ function UI.FIX.tick(pc, me, now)
         log("repair: request failed: %s", tostring(err))
         S.repairOn = false; saveSoon(); toast("Repair: the game does not know the request, switched off"); return
     end
-    F.first, F.sent = F.first or not auth and now or nil, now
     F.job = { key = I.key, name = I.name, was = I.now, want = I.max, t = now, byKey = req }
 end
-function UI.FIX.leave(now)                                       -- world change, no game call: thrown out right after a request?
+function UI.FIX.leave()                                          -- world change, no game call
     local F = UI.FIX
-    if F.sent and F.auth == false and not S.repairOk and now - F.sent < 10 then
-        S.repairOn, S.repairKick = false, true
-        saveSoon()
-        log("repair as client: world change %.1f s after a request, probably kicked -> switched off", now - F.sent)
-    end
-    F.I, F.job, F.req, F.first, F.sent, F.maxOf, F.next = nil, nil, nil, nil, nil, nil, 0
+    F.I, F.job, F.req, F.maxOf, F.next = nil, nil, nil, nil, 0
 end
 function UI.FIX.text()
-    if S.repairKick and not S.repairOn then return "Off: the server closed the connection right after a request." end
+    if not M.auth then return "Host or solo only: as client the server ignores the repair." end
     if not S.repairOn then return "Repairs the item in your hand for free. Other items: take them in your hand once." end
     local I = UI.FIX.I
     if not I or not I.now or not I.max then return "Nothing with durability in your hand." end
-    return string.format("%s: %d of %d", I.name, I.now, I.max) .. ((UI.FIX.bad or 0) >= 3 and ". The server does not repair it." or "")
+    return string.format("%s: %d of %d", I.name, I.now, I.max) .. ((UI.FIX.bad or 0) >= 3 and ". The game does not repair it." or "")
 end
 
 ------------------------------------------------------------------------------
@@ -4087,6 +4081,186 @@ function M.listRows(getRows, maxRows, empty)
     end }
 end
 
+------------------------------------------------------------------------------
+-- Item spawner: OnServer_AddItem(item data) on the own player controller, the request that the Rada menu uses too
+-- (decompiled with the user's permission, 26 Dec). The item data is the row of the game's own item table, handed over
+-- unchanged as a whole. One request = one row; a server may ignore it or throw a client out, hence the test item first.
+------------------------------------------------------------------------------
+UI.ITM = { next = 0, q = "", page = 1, ROWS = 8 }
+function UI.ITM.table()                                          -- looked up by path each time, only the path is kept
+    local I = UI.ITM
+    local t
+    if I.path then pcall(function() t = StaticFindObject(I.path) end)
+    else
+        pcall(function() t = FindFirstOf("ItemTemplateTable") end)
+        if t and valid(t) then pcall(function() I.path = toStr(t:GetFullName()):match("^%S+%s+(.+)$") end) end
+    end
+    return t and valid(t) and t or nil
+end
+function UI.ITM.load()                                           -- all row names, once per start
+    local I = UI.ITM
+    if I.list then return true end
+    local t = I.table()
+    if not t then return false end
+    local ok, names = pcall(function() return t:GetRowNames() end)
+    if not ok or type(names) ~= "table" or #names == 0 then
+        logOnce("itemlist", "items: list not readable: %s", tostring(names))
+        return false
+    end
+    I.list, I.has = {}, {}
+    for _, n in ipairs(names) do
+        n = tostring(n)
+        if n ~= "None" and n ~= "" then
+            local p = UI.pretty(n)
+            I.list[#I.list + 1] = { id = n, name = p, low = p:lower() }
+            I.has[n] = p
+        end
+    end
+    table.sort(I.list, function(a, b) return a.low < b.low end)
+    log("items: %d names read", #I.list)
+    return true
+end
+function UI.ITM.find()                                           -- every word has to be in the name; names that start with it first
+    local I = UI.ITM
+    local q = M.itemName:lower():gsub("%s+$", "")
+    if I.qDone == q and I.res then return I.res end
+    I.qDone, I.res, I.page = q, {}, 1
+    if q == "" then I.res = I.list or {}; return I.res end      -- nothing typed: the whole list
+    local first, rest = {}, {}
+    for _, it in ipairs(I.list or {}) do
+        local hit = true
+        for w in q:gmatch("%S+") do if not it.low:find(w, 1, true) then hit = false; break end end
+        if hit then local t = it.low:sub(1, #q) == q and first or rest; t[#t + 1] = it end
+    end
+    for _, t in ipairs({ first, rest }) do for _, it in ipairs(t) do I.res[#I.res + 1] = it end end
+    return I.res
+end
+function UI.ITM.favs()
+    local L = {}
+    for n in (S.itemFav or ""):gmatch("[^|]+") do L[#L + 1] = n end
+    return L
+end
+function UI.ITM.isFav(id) return ("|" .. (S.itemFav or "") .. "|"):find("|" .. id .. "|", 1, true) ~= nil end
+function UI.ITM.fav(id)
+    local L, on = {}, not UI.ITM.isFav(id)
+    for _, n in ipairs(UI.ITM.favs()) do if n ~= id then L[#L + 1] = n end end
+    if on then
+        if #L >= 8 then toast("Favourites are full (8)"); return end
+        L[#L + 1] = id
+    end
+    S.itemFav = table.concat(L, "|")
+    saveSoon()
+end
+function UI.ITM.give(id)
+    local I = UI.ITM
+    if I.job then toast("Wait until the last item is done, or press Stop"); return end
+    if S.itemKick and not S.itemOk and not M.auth and not SET.confirm("item:" .. id, os.clock()) then
+        toast("The server closed the connection last time. Click again to try it anyway"); return
+    end
+    I.job = { id = id, name = I.has and I.has[id] or UI.pretty(id), n = S.itemN, sent = 0 }
+end
+function UI.ITM.done(msg) UI.ITM.job = nil; UI.ITM.last = msg; toast(msg) end
+function UI.ITM.tick(pc, me, now)
+    local I = UI.ITM
+    local open = M.open and TABS[M.tab].id == "items"
+    if not open and not I.job then return end
+    if now < I.next then return end
+    I.next = now + 0.1
+    if not I.list then
+        if not I.load() then
+            I.next = now + 2
+            if I.job then I.done("Item list not found") end
+            return
+        end
+        I.qDone = nil
+    end
+    local J = I.job
+    if not J then return end
+    local auth = hasAuth(me)
+    I.auth = auth
+    local w = PM.mineWeight(me)
+    if J.w and w > J.w and not J.seen then
+        J.seen = true
+        logOnce("itemok" .. J.id .. tostring(auth), "items: %s arrived as %s, bags %d -> %d g after %.1f s", J.id, auth and "host" or "client", J.w, w, now - J.t)
+    end
+    if J.sent > 0 and not auth and not S.itemOk then             -- first item on a server: are we still here after 10 s?
+        if now - I.sent < 10 then return end
+        if J.seen then S.itemOk, S.itemKick = true, false; saveSoon(); log("items as client: still connected 10 s after the first item") end
+    end
+    if J.sent > 0 and not J.seen and (J.sent >= J.n or not auth and (J.sent >= 5 or not S.itemOk)) then
+        if now - I.sent < 2.5 then return end
+        log("items: %s, %d requests as %s, no weight gained (%d g)", J.id, J.sent, auth and "host" or "client", w)
+        I.done(string.format("%s: %d sent, your bags did not get heavier", J.name, J.sent)); return
+    end
+    if J.sent >= J.n then I.done(string.format("%s: %d sent", J.name, J.sent)); return end
+    local t = I.table()
+    local row, err = nil, "table is gone"
+    if t then local ok, r = pcall(function() return t:FindRow(J.id) end); if ok then row = r else err = r end end
+    if not row then log("items: row %s not readable: %s", J.id, tostring(err)); I.done(J.name .. ": item data not found"); return end
+    if not J.w then J.w, J.t = w, now end
+    local ok, e = pcall(function() pc:OnServer_AddItem(row) end)
+    if not ok then
+        log("items: request failed: %s", (tostring(e):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " ")))
+        I.done("The item could not be sent (see the log)"); return
+    end
+    J.sent, I.sent = J.sent + 1, now
+    I.next = now + 0.25
+end
+function UI.ITM.leave(now)                                       -- world change, no game call
+    local I = UI.ITM
+    if I.sent and I.auth == false and not S.itemOk and now - I.sent < 10 then
+        S.itemKick = true
+        saveSoon()
+        log("items as client: world change %.1f s after a request, probably kicked", now - I.sent)
+    end
+    I.job, I.sent, I.auth, I.next = nil, nil, nil, 0
+end
+function UI.ITM.text()
+    local I = UI.ITM
+    local J = I.job
+    if J then
+        if I.auth == false and not S.itemOk and J.sent > 0 then return "First item sent. Waiting 10 s: does the server keep you?" end
+        return string.format("%s: %d of %d", J.name, J.sent, J.n)
+    end
+    if not I.list then return "Reading the item list..." end
+    if S.itemKick and not S.itemOk and not M.auth then return "The server closed the connection after the last item." end
+    return I.last or string.format("%d items. One request gives one item or one stack, as in the game's list.", #I.list)
+end
+function UI.ITM.row(id, name)
+    return { label = name, active = UI.ITM.isFav(id), buttons = {
+        { label = UI.ITM.isFav(id) and "Unfav" or "Fav", w = 52, fn = function() UI.ITM.fav(id) end },
+        { label = "Give", w = 52, style = "solid", fn = function() UI.ITM.give(id) end } } }
+end
+function UI.ITM.cards()
+    local I = UI.ITM
+    local res = I.find()
+    local pages = math.max(1, math.ceil(#res / I.ROWS))
+    I.page = clamp(I.page, 1, pages)
+    local search = { title = "SEARCH", items = {
+        M.fieldRow(function() return M.itemName end, "Type a name...", "Clear", function() M.itemName = "" end),
+        M.listRows(function()
+            local L = {}
+            for i = (I.page - 1) * I.ROWS + 1, math.min(#res, I.page * I.ROWS) do L[#L + 1] = I.row(res[i].id, res[i].name) end
+            return L
+        end, I.ROWS, I.list and "No item with this name" or "Reading the item list..."),
+    } }
+    if pages > 1 then
+        search.items[#search.items + 1] = { t = "text", text = string.format("Page %d of %d, %d items", I.page, pages, #res) }
+        search.items[#search.items + 1] = { t = "button", label = "Next page", fn = function() I.page = I.page % pages + 1 end }
+        search.items[#search.items + 1] = { t = "button", label = "Previous page", fn = function() I.page = (I.page - 2) % pages + 1 end }
+    end
+    local give = { title = "AMOUNT", items = {
+        { t = "seg", k = "itemN", cols = 3, opts = { { 1, "1" }, { 10, "10" }, { 100, "100" } } },
+        { t = "text", text = I.text },
+    } }
+    if I.job then give.items[#give.items + 1] = { t = "button", label = "Stop", style = "danger", fn = function() if I.job then I.done(I.job.name .. ": stopped") end end } end
+    return { search, give, { title = "FAVOURITES", items = { M.listRows(function()
+        local L = {}
+        for _, n in ipairs(I.favs()) do L[#L + 1] = I.row(n, I.has and I.has[n] or UI.pretty(n)) end
+        return L
+    end, 8, "Press Fav next to an item") } } }
+end
+
 local function cardsFor(id)
     if id == "esp" then
         local chips, ores = {}, {}
@@ -4260,12 +4434,14 @@ local function cardsFor(id)
                 { t = "text", text = function() return SHOT.name and SHOT.ctl and (SHOT.load()[SHOT.name] and "This weapon is measured." or "Fire this weapon once to measure it.") or "No firearm or bow in hand." end },
             } },
             { title = "DURABILITY (ITEM IN HAND)", items = {
-                { t = "toggle", k = "repairOn", label = "Keep it repaired" },
-                { t = "slider", k = "repairAt", label = "Repair below", min = 20, max = 95, step = 5, fmt = "%d%%" },
-                { t = "button", label = "Repair now", fn = function() UI.FIX.req = true end },
+                { t = "toggle", k = "repairOn", label = "Keep it repaired", host = true },
+                { t = "slider", k = "repairAt", label = "Repair below", min = 20, max = 95, step = 5, fmt = "%d%%", host = true },
+                { t = "button", label = "Repair now", host = true, fn = function() UI.FIX.req = true end },
                 { t = "text", text = UI.FIX.text },
             } },
         }
+    elseif id == "items" then
+        return UI.ITM.cards()
     elseif id == "boost" then
         return {
             { title = "BONUSES (HOST / SOLO, TEST)", items = {
@@ -4878,12 +5054,13 @@ end
 local function typeChar(ch)
     if not M.open then return end
     local tid = TABS[M.tab].id
-    local field = (tid == "settings" and "profName") or (tid == "nav" and "markName") or nil
+    local field = (tid == "settings" and "profName") or (tid == "nav" and "markName") or (tid == "items" and "itemName") or nil
     if not field then return end
     local v = M[field]
     if ch == "\b" then v = v:sub(1, -2)
     elseif ch == "\127" then v = ""
     elseif ch == "\n" then
+        if field == "itemName" then return end                       -- the search runs while typing
         if field == "profName" then if v ~= "" then SET.save(v) end
         else local n = v; onGameThread(function() WP.add(n) end) end
         v = ""
@@ -5161,7 +5338,8 @@ function UI.onMapChange(why)
     log("world change (%s): old references dropped, trainer paused", tostring(why or "?"))
     UI.mapLoadAt, UI.mapArm, UI.leaving = os.clock(), true, nil
     PM.mineLeave(os.clock())
-    UI.FIX.leave(os.clock())
+    UI.FIX.leave()
+    UI.ITM.leave(os.clock())
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -5328,6 +5506,7 @@ local function gameTick()
     UI.timed("aim", UI.AIM.tick, pc, pawn, now)
     UI.timed("weapon", UI.GUN.tick, me, now)
     UI.timed("repair", UI.FIX.tick, pc, me, now)
+    UI.timed("items", UI.ITM.tick, pc, me, now)
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)

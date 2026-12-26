@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.11.0** tab Items: the game's own item list with search, amount 1 / 10 / 100 and favourites; each request is `OnServer_AddItem` with the row of the item table. As a client one test item is sent first and the rest after 10 s. Free repair is host / solo only now: in the log of 26 Dec the server ignored every request of a client. Not run in the game yet.
 - **0.10.0** durability: keeps the item in the hand repaired (below 80 % by default) or repairs it with a button / key, for free, with the game's own request `Cheat_SetDurabilityOnFocusedItem`. Meant for host, solo and client; switches itself off if the server closes the connection right after a request. Not run in the game yet.
 - **0.9.2** unlimited ammo is host / solo only: tried as a client, the host keeps counting and shots beyond its count do no damage, so the client switch is gone.
 - **0.9.1** ore miner: also starts on ores nobody has hit yet (they use another mesh until the first hit), no more pauses of about 4 seconds when ores without a reachable surface are close by, shorter wait when the server is slow. Cave worms in the ground are marked and not aimed at. Not run in the game yet.

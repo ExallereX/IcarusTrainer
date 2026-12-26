@@ -113,14 +113,22 @@ E.moa.HasAuthority = E.me.HasAuthority; E.pc.Pawn = E.moa; E.tick(60); check(E.l
 E.freeWorld(); E.hooks.loadmap(); E.withWorm = true; E.setup(); E.t = E.t + 12; E.tick(500)
 untouched("world change while riding")
 
--- repair as a client: thrown out right after a request -> off
+-- repair as host while the world goes away
+start()
+E.AUTH = true; E.inHand = E.pick; E.pickDur.Value = 100; ICT_TEST.S.repairOn = true
+E.tick(60); check((E.proxy.fix or 0) > 0, "no repair request")
+E.freeWorld(); E.hooks.loadmap(); untouched("world change while repairing")
+
+-- item spawner as a client: thrown out right after a request -> remembered, the job is gone
 for _, known in ipairs({ false, true }) do
     start()
     local S = ICT_TEST.S
-    E.AUTH = false; E.inHand = E.pick; E.pickDur.Value = 100; S.repairOk, S.repairOn = known, true
-    E.tick(60); check((E.proxy.fix or 0) > 0, "no repair request")
-    E.freeWorld(); E.hooks.loadmap(); untouched("world change while repairing")
-    check(S.repairOn == known and S.repairKick == not known, "repair after a kick")
+    E.AUTH = false; S.itemOk, S.itemKick, S.itemN = known, false, 100
+    E.press("INS"); E.tick(5); E.clickText("^Items$"); E.tick(20); E.type("iron"); E.tick(5); E.clickText("^Give$"); E.tick(60)
+    check(#E.given > 0, "no item request")
+    E.freeWorld(); E.hooks.loadmap(); untouched("world change while giving items")
+    check(S.itemKick == not known, "items after a kick")
+    E.setup(); E.t = E.t + 12; E.tick(300); check(#E.given == 0, "job goes on in the new world")
 end
 
 -- ore miner as a client: thrown out right after a request -> off, and it stays off
