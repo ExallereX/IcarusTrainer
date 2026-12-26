@@ -819,11 +819,29 @@ do
     check(E.logHas("bullet not found"), "bullet found although there is none")
     w.loc = E.vec(3000, 0, 0); S.aimLead = false; T.UI.AIM.shots = 0; E.tick(60); shot(150000, E.me); E.tick(40)
     check(E.logHas("at the body, lead OFF, sights no, spread hip 3/2 aim 0.5/0.25; bullet passes 20 cm beside and 10 cm below the point; health"), "way of the bullet not in the log"); S.aimLead = true
+    -- a hit makes the head jerk: the view must not flick with it, but still get there (user, 26 Dec)
+    do
+        w.loc, w.vel = E.vec(3000, 0, 0), E.vec(0, 0, 0); S.aimPart, S.aimSmooth = 2, 80
+        local head, off = w.CriticalArea_Head, 0
+        local get = head.K2_GetComponentLocation; head.K2_GetComponentLocation = function(self) local l = get(self); return E.vec(l.X, l.Y + off, l.Z) end
+        E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.tick(100); local y0 = E.ctrl.Yaw
+        off = 60; E.tick(1); local step = E.ctrl.Yaw - y0; local want = math.deg(math.atan(60, 3000))
+        check(step < want * 0.6, "view flicks with the head: " .. step .. " of " .. want); E.tick(40); check(near(E.ctrl.Yaw - y0, want, 0.15), "view does not follow the head: " .. E.ctrl.Yaw - y0)
+        head.K2_GetComponentLocation = get; S.aimPart, S.aimSmooth = 1, 0; E.tick(20)
+    end
     -- the target is gone after the shot (killed, corpse): the aim goes on with the next one (log of 26 Dec, 22:10)
     w.loc = E.vec(3000, 0, 0); T.UI.AIM.shots = 0; E.tick(60); fc.LastFireTime = fc.LastFireTime + 1; E.tick(3); check(T.UI.AIM.proof, "shot not noted")
     local iv = rawget(w, "IsValid"); w.IsValid = function() return false end; E.byClass.IcarusNPCCharacter = {}; E.tick(200); check(not E.logHas("ERROR in aim"), "error when the target is gone"); check(E.logHas("aim shot: .*health 60 %-> gone"), "target gone is not in the log"); check(not T.UI.AIM.proof, "shot stays open")
     w.IsValid = iv; E.byClass.IcarusNPCCharacter = { w }; w.loc = E.vec(3000, 900, 0); E.tick(300); check(near(E.ctrl.Yaw, math.deg(math.atan(900, 3000)), 1), "aim is dead after a kill: " .. E.ctrl.Yaw)
     menu("Combat"); S.aimLead = false; E.tick(5); check(E.shown():find("Lead is OFF"), "no warning"); S.aimLead = true; close()
+    -- a burst: the bullet that fits is taken, not one that flew elsewhere
+    do
+        T.UI.AIM.shots = 0; w.loc = E.vec(3000, 0, 0); E.tick(100)
+        local function bullet(iy, t) local o = E.actor("BP_Bullet_C", 900, 0, 0); local b = E.U({ FiringPlayer = E.me, HasValidHit = true, HasRicocheted = false, NumBounces = 0, SpawnLocation = E.vec(0, 0, 0), FireData = { Impulse = E.vec(590, iy, 0), TimeFired = t }, CachedBallisticData = { Weight = 0.0035, GravityScale = 1 } }, "BP_BallisticBehaviour_Base_C")
+            o.K2_GetComponentsByClass = function() return E.arr({ b }) end; return E.U({ Velocity = E.vec(0, 0, 0), ProjectileGravityScale = 1, GetOwner = function() return o end }, "IcarusProjectileComponent") end
+        E.byClass.IcarusProjectileComponent = { bullet(200, 900), bullet(2, 900), bullet(-150, 900) }; fc.LastFireTime = fc.LastFireTime + 1; E.tick(60)
+        check(E.logHas("bullet passes 10 cm beside and 0 cm %a+ the point %(best of 3 bullets%)"), "wrong bullet of the burst"); E.byClass.IcarusProjectileComponent = nil
+    end
     E.held.ThumbMouseButton = nil; w.vel, w.loc = nil, old; E.byClass.IcarusNPCCharacter = all; E.AUTH = auth; E.me.PlayerState.Ping = nil; E.inHand = nil
     S.aimOn, S.aimPart, S.aimSmooth, S.aimCone, S.aimRange = false, oldP, 80, 12, 80; E.tick(60)
 end

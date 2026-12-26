@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.14.1)
+# IcarusTrainer - features (0.14.2)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 

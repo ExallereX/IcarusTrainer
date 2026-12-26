@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.14.1"
+local VERSION = "0.14.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -2882,7 +2882,7 @@ end
 -- much it drops is measured from your own first shot and kept per weapon in shots.txt.
 ------------------------------------------------------------------------------
 local SHOT = { file = modDir .. "shots.txt", next = 0, col = hx("#7dff5a") }
-function SHOT.forget() SHOT.item, SHOT.ctl, SHOT.pts, SHOT.hit, SHOT.seek, SHOT.last, SHOT.known, SHOT.dr = nil, nil, nil, nil, nil, nil, nil, nil end
+function SHOT.forget() SHOT.item, SHOT.ctl, SHOT.pts, SHOT.hit, SHOT.seek, SHOT.last, SHOT.known, SHOT.dr, SHOT.rays = nil, nil, nil, nil, nil, nil, nil, nil, nil end
 function SHOT.load()
     if SHOT.db then return SHOT.db end
     SHOT.db = {}
@@ -3022,10 +3022,14 @@ function SHOT.learn(q, pawn)
                     local f, d = b.FireData, b.CachedBallisticData
                     local t, w = tonumber(f.TimeFired) or 0, tonumber(d.Weight) or 0
                     local il = vlen(f.Impulse.X, f.Impulse.Y, f.Impulse.Z)
-                    if il > 0 and t > (SHOT.rayT or -1) and (not q.ray or t > q.ray.t) then      -- where this shot started and where it went
+                    local id = string.format("%d %.3f %.3f %.3f", t, f.Impulse.X, f.Impulse.Y, f.Impulse.Z)
+                    SHOT.rays = SHOT.rays or {}
+                    if il > 0 and not SHOT.rays[id] then         -- where this shot started and where it went; TimeFired may be whole seconds
+                        SHOT.rays[id] = true
                         local l = b.SpawnLocation
                         local far = vlen(l.X - Cam.x, l.Y - Cam.y, l.Z - Cam.z) > 1000            -- not known on this side
-                        q.ray = { t = t, x = far and Cam.x or l.X, y = far and Cam.y or l.Y, z = far and Cam.z or l.Z, cam = far, dx = f.Impulse.X / il, dy = f.Impulse.Y / il, dz = f.Impulse.Z / il }
+                        q.rays = q.rays or {}
+                        q.rays[#q.rays + 1] = { t = t, x = far and Cam.x or l.X, y = far and Cam.y or l.Y, z = far and Cam.z or l.Z, cam = far, dx = f.Impulse.X / il, dy = f.Impulse.Y / il, dz = f.Impulse.Z / il }
                     end
                     local sp = w > 0 and il / w or 0
                     if sp > 2000 and sp < 300000 and (not ct or t > ct) then calc, ct = { sp = sp, g = tonumber(d.GravityScale) or 1 }, t end
@@ -3042,7 +3046,16 @@ function SHOT.learn(q, pawn)
             if dist < 60000 and (not bd or dist < bd) then best, bd = { sp = sp, g = tonumber(p.ProjectileGravityScale) or 1, own = own }, dist end
         end) end
     end
-    if q.ray then SHOT.rayT = q.ray.t; if UI.AIM.proof and not UI.AIM.proof.ray then UI.AIM.proof.ray = q.ray end end
+    local P = UI.AIM.proof
+    if q.rays and P and not P.ray and P.p then                   -- several new ones in a burst: the one that fits best
+        local bestA
+        for _, ray in ipairs(q.rays) do
+            local x, y, z = P.p[1] - ray.x, P.p[2] - ray.y, P.p[3] - ray.z
+            local a = (x * ray.dx + y * ray.dy + z * ray.dz) / math.max(1, vlen(x, y, z))
+            if not bestA or a > bestA then bestA, P.ray = a, ray end
+        end
+        P.n = #q.rays
+    end
     if best and calc then logOnce("shotcmp" .. tostring(SHOT.name), "shot: %s seen at %.0f cm/s, impulse / weight gives %.0f", tostring(SHOT.name), best.sp, calc.sp) end
     local old = SHOT.load()[SHOT.name]
     if best and q.force and old and best.sp < old.k * q.force * 0.7 and not SHOT.charged then      -- a gun does not get slower by itself
@@ -3230,7 +3243,7 @@ function UI.AIM.tick(pc, pawn, now)
         local p = A.proof
         A.proof = nil                                            -- first: a mistake in the log line must not stop the aim
         local hp = A.health(p.key)
-        log("aim shot: %s; %s; health %s -> %s", p.txt, A.miss(p.ray, p.p), tostring(p.hp), hp and tostring(hp) or "gone")
+        log("aim shot: %s; %s; health %s -> %s", p.txt, A.miss(p.ray, p.p) .. ((p.n or 1) > 1 and " (best of " .. p.n .. " bullets)" or ""), tostring(p.hp), hp and tostring(hp) or "gone")
     end
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
     if UI.yes(pc.bShowMouseCursor) then A.key = nil; return end   -- inventory, map
@@ -3269,13 +3282,18 @@ function UI.AIM.tick(pc, pawn, now)
     local r = pc:GetControlRotation()
     local cp, cy = (r.Pitch + 180) % 360 - 180, r.Yaw
     local wp, wy = math.deg(math.atan(dz, flat)), math.deg(math.atan(dy, dx))
-    -- the movement of the target is followed in full, only the rest is smoothed: else the aim stays behind a running animal
-    local W = A.want
-    if W and W.key == A.key and now - W.t < 0.2 then
-        local mp, my = wp - W.p, (wy - W.y + 180) % 360 - 180
-        if math.abs(mp) < 6 and math.abs(my) < 6 then cp, cy = cp + mp, cy + my end
+    -- the way of the animal itself is followed in full, only the rest is smoothed: else the aim stays behind a running
+    -- one. Not the head or the lead: they jump when the animal is hit or stops, and the view would flick with them.
+    local W, bx, by, bz = A.want, actorLoc(e.actor)
+    if bx then
+        bx, by, bz = bx - Cam.x, by - Cam.y, bz - Cam.z
+        local bp, bw = math.deg(math.atan(bz, vlen(bx, by, 0))), math.deg(math.atan(by, bx))
+        if W and W.key == A.key and now - W.t < 0.2 then
+            local mp, my = bp - W.p, (bw - W.y + 180) % 360 - 180
+            if math.abs(mp) < 6 and math.abs(my) < 6 then cp, cy = cp + mp, cy + my end
+        end
+        A.want = { key = A.key, t = now, p = bp, y = bw }
     end
-    A.want = { key = A.key, t = now, p = wp, y = wy }
     local ep = wp - cp
     local ey = (wy - cy + 180) % 360 - 180
     local k = 1 - (S.aimSmooth / 100) ^ (dt * 60)                 -- same speed at every frame rate

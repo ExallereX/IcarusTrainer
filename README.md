@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.14.2** fix: the view no longer jerks with the head of an animal that is hit while the aim key is held; `aim shot:` picks the bullet of a burst that belongs to the shot. No recoil confirmed in game as a client (user, 26 Dec).
 - **0.14.1** fix: after a shot whose target was gone a second later (killed), the aim stopped working until a world change or a reload (0.13.1 and 0.14.0, log of 26 Dec).
 - **0.14.0** Weapons: No recoil (also as a client), No spread (host / solo); a weapon that was put away while it was changed gets its own values back; Combat warns when the lead is off; `aim shot:` shows how far the bullet passes from the point aimed at. Not run in the game yet.
 - **0.13.1** aim with guns: the bullet speed is no longer taken from a bullet after its hit, an old one or a friend's (log of 25 Dec: the same pistol 171423, then 4005 cm/s), old measurements are thrown away; the view follows a running target in full and only smooths the rest; as a client one ping of lead, slider "Extra lead"; log lines `aim shot:`. Not run in the game yet.
