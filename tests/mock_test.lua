@@ -580,7 +580,7 @@ do
     -- unreachable rocks close by must not hold up the one that can be mined
     do
         local src = E.byClass.VoxelResource; local L = {}
-        for i = 1, 12 do local r = E.voxel("Metal_Normal", 3700 + i, 1000 + i, 0); r.solid = false; L[i] = r end
+        for i = 1, 12 do local r = E.voxel("Metal_Normal", 3950 + i, 1000 + i, 0); r.solid = false; L[i] = r end
         L[13] = E.iron; E.byClass.VoxelResource = L; E.mine = pay(200, 99); reset(true); E.tick(10)
         E.mineAsk = {}; E.tick(200); check(#E.mineAsk >= 8, "held up by unreachable rocks: " .. #E.mineAsk)
         local gap = 0; for i = 2, #E.mineAsk do gap = math.max(gap, E.mineAsk[i].t - E.mineAsk[i - 1].t) end; check(gap <= 1.6, "pause of " .. gap .. " s")

@@ -2040,7 +2040,7 @@ function PM.mineRock(me, now, MN)
                 local id = e.key .. ":" .. math.floor(e.x)
                 -- big rocks: the surface can be much closer than the centre
                 if d <= S.mineRange * 100 + 800 and (MN.skip[id] or 0) <= now and (MN.miss[id] or 0) <= now then
-                    local rank = d + (MN.miss[id] and 1e5 or 0)  -- rocks without a reachable surface come last
+                    local rank = MN.miss[id] and 1e5 + MN.miss[id] or d      -- rocks without a reachable surface: last, in turn
                     if not bd or rank < bd then best, bd = e, rank end
                 end
             end
