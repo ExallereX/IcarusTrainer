@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.14.2"
+local VERSION = "0.15.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -61,7 +61,7 @@ local S = {
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
-    mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
+    mineOn = false, mineTree = false, mineCorpse = false, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
@@ -107,7 +107,9 @@ local BINDABLE = {
     { id = "noWait",      name = "No wait between pick-ups", kind = "bool" },
     { id = "ammoOn",      name = "Unlimited ammo",      kind = "bool" },
     { id = "wallShot",    name = "Shots through walls", kind = "bool" },
-    { id = "mineOn",      name = "Ore miner",           kind = "bool" },
+    { id = "mineOn",      name = "Mine ores",           kind = "bool" },
+    { id = "mineTree",    name = "Mine trees",          kind = "bool" },
+    { id = "mineCorpse",  name = "Mine corpses",        kind = "bool" },
     { id = "repairOn",    name = "Keep item repaired",  kind = "bool" },
     { id = "repairNow",   name = "Repair item in hand", kind = "action" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
@@ -2023,10 +2025,12 @@ function PM.mineWeight(me)
     return w
 end
 -- the part of the held tool that hits things; nil and a reason without a mining tool
-function PM.mineTool(me)
+function PM.mineTool(me, any)                                    -- any: also an axe (trees, bones)
     local it
     pcall(function() it = me:GetFocusedItemActor() end)
     if not valid(it) then return nil, "Take a pickaxe in your hand." end
+    local kind = UI.CHOP.tool(it)
+    if not any and (kind == "axe" or kind == "knife") then return nil, "Ores: take a pickaxe." end
     local ok, arr = pcall(function() return it:K2_GetComponentsByClass(lib("/Script/Icarus.ActionableBehaviour")) end)
     for _, c in ipairs(ok and toList(arr) or {}) do
         if valid(c) then
@@ -2035,7 +2039,7 @@ function PM.mineTool(me)
                 local r, e, d
                 pcall(function() local t = c.ToolDamage; r, e, d = tonumber(t.Mining_Radius), tonumber(t.Mining_Efficiency), tonumber(t.Melee_Damage) end)
                 logOnce("mtool" .. className(it) .. tostring(r) .. tostring(e), "ore miner: tool %s (%s), mining radius %s, efficiency %s, melee damage %s", className(it), cn, tostring(r), tostring(e), tostring(d))
-                if (d or 0) > 0 and (r or 0) <= 0 then return nil, "This tool can't mine. Take a pickaxe." end
+                if not any and (d or 0) > 0 and (r or 0) <= 0 then return nil, "This tool can't mine. Take a pickaxe." end
                 return c
             end
         end
@@ -2104,7 +2108,21 @@ function PM.mineRock(me, now, MN)
     if not best then return nil end
     return best, best.key .. ":" .. math.floor(best.x)
 end
-function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Ore miner off: " .. msg) end
+-- the hit of a tool on the mesh that a trace has found.
+-- UE4SS 4.0.0 writes actors into a weak pointer, but no plain object such as a mesh (its own type check fails,
+-- log 26 Dec). It does take a weak pointer it made itself: the one in the result of the trace.
+function PM.mineHit(P, actor)
+    local h = P.out.Component ~= nil and P.out or unwrap(P.out[1]) or P.out
+    local comp, phys = nil, nil
+    pcall(function() comp, phys = h.Component, h.PhysMaterial end)
+    local okC, cm = pcall(function() return comp:Get() end)
+    if not (okC and valid(cm)) then return nil, "the trace gave no mesh back (" .. tostring(okC and type(comp) or cm) .. ")" end
+    return { Time = P.d / math.max(vlen(P.to.X - P.from.X, P.to.Y - P.from.Y, P.to.Z - P.from.Z), 1), Distance = P.d,
+        Location = { X = P.p.X, Y = P.p.Y, Z = P.p.Z }, ImpactPoint = { X = P.p.X, Y = P.p.Y, Z = P.p.Z },
+        Normal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 }, ImpactNormal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 },
+        TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = actor, Component = comp, PhysMaterial = phys }
+end
+function PM.mineOff(msg) S.mineOn = false; PM.MN = nil; saveSoon(); toast("Mine ores off: " .. msg) end
 function PM.mineTick(pc, me, now)
     if not S.mineOn then PM.MN = nil; return end
     local MN = PM.MN
@@ -2174,22 +2192,11 @@ function PM.mineTick(pc, me, now)
     e.mineMiss = 0
     if (n or 0) == 0 then logOnce("mfirst" .. e.name, "ore miner: first hit on a fresh ore: %s (%s)", e.name, P.part) end
     local w = PM.mineWeight(me)
-    -- UE4SS 4.0.0 writes actors into a weak pointer, but no plain object such as a mesh (its own type check fails,
-    -- log 26 Dec). It does take a weak pointer it made itself: the one in the result of the trace.
-    local h = P.out.Component ~= nil and P.out or unwrap(P.out[1]) or P.out
-    local comp, phys = nil, nil
-    pcall(function() comp, phys = h.Component, h.PhysMaterial end)
-    local okC, cm = pcall(function() return comp:Get() end)
-    if not (okC and valid(cm)) then
-        log("ore miner: the trace gave no mesh back (%s)", tostring(okC and type(comp) or cm))
-        PM.mineOff("the hit could not be built (see the log)"); return
-    end
-    local ok, err = pcall(function()
-        tool:InvokeHit({ Time = P.d / math.max(vlen(P.to.X - P.from.X, P.to.Y - P.from.Y, P.to.Z - P.from.Z), 1), Distance = P.d,
-            Location = { X = P.p.X, Y = P.p.Y, Z = P.p.Z }, ImpactPoint = { X = P.p.X, Y = P.p.Y, Z = P.p.Z },
-            Normal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 }, ImpactNormal = { X = P.n.X or 0, Y = P.n.Y or 0, Z = P.n.Z or 1 },
-            TraceStart = P.from, TraceEnd = P.to, bBlockingHit = true, Actor = e.rock, Component = comp, PhysMaterial = phys })
-    end)
+    if now < (PM.hitNext or 0) then MN.next = now; return end    -- trees and corpses share the hits per second
+    local h, bad = PM.mineHit(P, e.rock)
+    if not h then log("ore miner: %s", bad); PM.mineOff("the hit could not be built (see the log)"); return end
+    local ok, err = pcall(function() tool:InvokeHit(h) end)
+    PM.hitNext = now + 1 / clamp(S.mineRate, 0.5, 5)
     if not ok then log("ore miner: hit failed: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); PM.mineOff("the hit could not be sent (see the log)"); return end
     MN.hits, MN.first, MN.sent = MN.hits + 1, MN.first or now, now
     MN.w, MN.payAt = MN.w or w, MN.payAt or now
@@ -2213,6 +2220,296 @@ function PM.mineText()
     if MN.job then return string.format("Mining %s: %d hits, %.1f kg", MN.job.e.name, MN.hits, MN.paid / 1000) end
     return MN.near and "Nearest: " .. MN.near .. " (to its centre)." or "No ore of these types found."
 end
+------------------------------------------------------------------------------
+-- Trees and corpses for the miner. Trees: hits on the trunk until it falls, then on the lying trunk pieces, then on the
+-- logs until they are split into wood. Corpses: skin (knife), take the loot, break the bones. The hits are the same as
+-- for ore (InvokeHit). Skinning and looting send what the interact key sends: the hit on the corpse, then OnInteract.
+------------------------------------------------------------------------------
+UI.CHOP = { CLS = { { "TreeBase", "tree", "mineTree" }, { "BP_StaticItem_TreePrimitive_C", "log", "mineTree" }, { "BP_GOAP_Corpse_C", "corpse", "mineCorpse" } },
+    LIMIT = { tree = 30, log = 20, corpse = 20 } }
+function UI.CHOP.tool(it)                                        -- pick / axe / knife by the item's row name (the damage values read 0 as a client)
+    local n
+    pcall(function() n = UI.row(it.ItemData, "ItemStaticData") end)
+    n = (n or ""):lower()
+    if n:find("pickaxe", 1, true) or n:find("sledgehammer", 1, true) then return "pick" end
+    if n:find("axe", 1, true) then return "axe" end
+    if n:find("knife", 1, true) then return "knife" end
+    return nil
+end
+function UI.CHOP.yes(a, f)                                       -- a switch of the game; nil when it can't be read
+    local ok, v = pcall(function() return a[f] end)
+    if not ok or type(v) ~= "boolean" and type(v) ~= "number" then return nil end
+    return UI.yes(v)
+end
+function UI.CHOP.scan(C, me, now)                                -- one class per search, 20 actors per frame, 15 m around you
+    local J = C.J
+    if J then
+        local stop = math.min(#J.all, J.pos + 20)
+        for i = J.pos + 1, stop do
+            local a = J.all[i]
+            if valid(a) and not UI.dying(a) then
+                local x, y, z = actorLoc(a)
+                if x and vlen(x - J.x, y - J.y, z - J.z) < 1500 and not ESP.hidden(a) then
+                    J.out[#J.out + 1] = { a = a, x = x, y = y, z = z, kind = J.c[2], cn = className(a), key = addr(a) .. ":" .. J.c[2] }
+                end
+            end
+        end
+        J.pos = stop
+        if stop >= #J.all then
+            C.near[J.c[2]] = J.out
+            C.J = nil
+            logOnce("chop" .. J.c[1] .. tostring(#J.out > 0), "miner: %d x %s loaded, %d within 15 m, search %.1f ms", #J.all, J.c[1], #J.out, J.cost * 1000)
+        end
+        return
+    end
+    for _, c in ipairs(UI.CHOP.CLS) do
+        if not S[c[3]] then C.near[c[2]] = nil
+        elseif now >= (C.at[c[2]] or 0) then
+            local x, y, z = actorLoc(me)
+            if not x then return end
+            local t0 = UI.wall()
+            local all = FindAllOf(c[1]) or {}
+            local cost = UI.wall() - t0
+            C.at[c[2]] = now + math.max(1.5, cost * CFG.COST_K)
+            C.J = { c = c, all = all, pos = 0, out = {}, x = x, y = y, z = z, cost = cost }
+            return
+        end
+    end
+end
+-- nearest point on one mesh that a trace from your chest finds; only this mesh counts
+function UI.CHOP.trace(me, mesh, pts, reach, e)
+    local x, y, z = actorLoc(me)
+    if not x or not mesh or not valid(mesh) then return nil end
+    z = z + 40
+    local o, b = {}, {}
+    pcall(function() ksl():GetComponentBounds(mesh, o, b, {}) end)
+    if o.X and b.X then
+        local nx, ny, nz = clamp(x, o.X - b.X, o.X + b.X), clamp(y, o.Y - b.Y, o.Y + b.Y), clamp(z, o.Z - b.Z, o.Z + b.Z)
+        if vlen(nx - x, ny - y, nz - z) > reach then return nil end
+        pts = pts or { { o.X, o.Y, o.Z }, { (o.X + nx) / 2, (o.Y + ny) / 2, (o.Z + nz) / 2 }, { nx, ny, nz } }
+    elseif e then pts = pts or { { e.x, e.y, e.z } } end         -- no box: the middle of the actor
+    local best
+    for _, complex in ipairs({ true, false }) do
+        for _, p in ipairs(pts or {}) do
+            local d = vlen(p[1] - x, p[2] - y, p[3] - z)
+            if d > 1 then
+                local k = (d + 300) / d
+                local from, to = { X = x, Y = y, Z = z }, { X = x + (p[1] - x) * k, Y = y + (p[2] - y) * k, Z = z + (p[3] - z) * k }
+                local hl, hn, out, hit = {}, {}, {}, false
+                local ok, err = pcall(function() hit = mesh:K2_LineTraceComponent(from, to, complex, false, false, hl, hn, {}, out) end)
+                if not ok then logOnce("ctrace", "miner: trace failed: %s", tostring(err)); return nil end
+                if UI.yes(hit) and hl.X then
+                    local hd = vlen(hl.X - x, hl.Y - y, hl.Z - z)
+                    if hd <= reach and (not best or hd < best.d) then best = { out = out, from = from, to = to, p = hl, n = hn, d = hd } end
+                end
+            end
+        end
+        if best then return best end
+    end
+    return nil
+end
+function UI.CHOP.prims(a)                                        -- trunk and root pieces that are still there
+    local L, n = {}, 0
+    pcall(function()
+        for i, c in ipairs(toList(a.TreePrimitives)) do
+            if i > 40 then break end
+            c = unwrap(c)
+            if valid(c) then
+                n = n + 1
+                local t = tonumber(c.TreePrimitiveType) or 0
+                if t == 1 or t == 2 then L[#L + 1] = { c = c, root = t == 1, key = addr(c) } end
+            end
+        end
+    end)
+    return L, n
+end
+function UI.CHOP.point(me, e, reach)                             -- where to hit; second value: what the target looks like now
+    local a = e.a
+    if e.kind == "log" then return UI.CHOP.trace(me, UI.sub(a, "StaticMeshRoot"), nil, reach, e), "log" end
+    if e.kind == "corpse" then return UI.CHOP.trace(me, UI.sub(a, "SkeletalMeshRoot"), nil, reach, e), "corpse" end
+    local L, n = UI.CHOP.prims(a)
+    local x, y, z = actorLoc(me)
+    local tx, ty, tz = actorLoc(a)
+    if not x or not tx then return nil, n end
+    local sp = 0
+    pcall(function() local v = a:GetVelocity(); sp = vlen(v.X, v.Y, v.Z) end)
+    if sp > 100 then UI.CHOP.C.fell = os.clock(); return nil, n end                 -- still falling
+    -- a tree nobody has touched is one simple mesh; aim at its axis, the box around it is mostly leaves
+    local axis = {}
+    for _, h in ipairs({ 20, -30, 70, -70 }) do axis[#axis + 1] = { tx, ty, math.max(z + h, tz + 20) } end
+    local P = UI.CHOP.trace(me, UI.sub(a, "ProxyTreeMesh"), axis, reach)
+    if P then e.part = "whole tree"; return P, n end
+    -- the damage counts per piece: stay on one piece until it is gone, trunk before stump
+    table.sort(L, function(p, q) if p.key == e.prim or q.key == e.prim then return p.key == e.prim and q.key ~= e.prim end return not p.root and q.root end)
+    local tries, best, bk, bestRoot = 0, nil, nil, nil
+    for _, p in ipairs(L) do
+        if best and (p.root ~= bestRoot or bk == e.prim) or tries >= 12 then break end
+        tries = tries + 1
+        local r = UI.CHOP.trace(me, p.c, nil, reach, e)
+        if r and (not best or r.d < best.d) then best, bk, bestRoot = r, p.key, p.root end
+    end
+    e.prim = bk
+    if best then e.part = bestRoot and "stump" or "trunk" end
+    return best, n
+end
+function UI.CHOP.gone(e) return not valid(e.a) or UI.dying(e.a) or ESP.hidden(e.a) end
+function UI.CHOP.interact(me, e, what, P)                        -- like the interact key while you look at the corpse
+    local b
+    local ok, arr = pcall(function() return e.a:K2_GetComponentsByClass(lib("/Script/Icarus.InteractableBehaviour")) end)
+    for _, c in ipairs(ok and toList(arr) or {}) do c = unwrap(c); if valid(c) and className(c):find(what, 1, true) then b = c end end
+    if not b then logOnce("cint" .. what .. e.cn, "miner: %s has no part %s", e.cn, what); return false end
+    local ty, dur = tonumber(b.InteractType) or 0, 0
+    if what == "Butcher" then pcall(function() dur = tonumber(b.BaseSkinningDuration) or 0 end) end
+    local h, why = PM.mineHit(P, e.a)
+    if not h then log("miner: %s", why); return false end
+    local okI, err = pcall(function() me:UpdateCachedActiveInteractableHit(h); me:OnInteract(ty) end)
+    logOnce("cask" .. what, "miner: %s asked for %s, key type %d, base time %.1f s, distance %.1f m%s", what, e.cn, ty, dur, P.d / 100, okI and "" or ", failed: " .. tostring(err))
+    return okI, dur
+end
+function UI.CHOP.off(k, msg) S[k] = false; saveSoon(); toast((k == "mineTree" and "Mine trees" or "Mine corpses") .. " off: " .. msg) end
+function UI.CHOP.name(e)
+    if e.kind == "corpse" then return (UI.pretty(prettyClass(e.cn):gsub(" Corpse", ""))) .. " corpse" end
+    return e.kind == "log" and "log" or e.part or "tree"
+end
+function UI.CHOP.hit(C, me, e, P, n, now)
+    local U = UI.CHOP
+    local tool, why = PM.mineTool(me, true)
+    if not tool then C.why = why; return end
+    local h, bad = PM.mineHit(P, e.a)
+    if not h then log("miner: %s", bad); U.off(e.kind == "corpse" and "mineCorpse" or "mineTree", "the hit could not be built (see the log)"); return end
+    local ok, err = pcall(function() tool:InvokeHit(h) end)
+    if not ok then log("miner: hit failed: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); U.off(e.kind == "corpse" and "mineCorpse" or "mineTree", "the hit could not be sent (see the log)"); return end
+    logOnce("cfirst" .. e.kind .. tostring(e.part), "miner: first hit on %s (%s, %s) at %.1f m", e.cn, e.kind, tostring(e.part), P.d / 100)
+    C.hits, C.last, C.lastE = C.hits + 1, e.key, U.name(e)
+    C.first, C.sent, C.by = C.first or now, now, e.kind == "corpse" and "mineCorpse" or "mineTree"
+    PM.hitNext = now + 1 / clamp(S.mineRate, 0.5, 5)
+    C.job = { e = e, what = "hit", n = n, t = now, min = PM.hitNext }
+end
+function UI.CHOP.tick(pc, me, now)
+    local U = UI.CHOP
+    if not S.mineTree and not S.mineCorpse then U.C = nil; return end
+    local C = U.C
+    if not C then C = { near = {}, at = {}, skip = {}, bad = {}, hits = 0, next = 0, split = 0 }; U.C = C end
+    U.scan(C, me, now)
+    if now < C.next then return end
+    C.next = now + 0.1
+    C.auth = hasAuth(me)
+    if not C.auth and C.first and not S.chopOk and now - C.first > 15 then
+        S.chopOk, S.chopKick = true, false
+        saveSoon(); log("miner as client: still connected 15 s after the first tree / corpse request")
+    end
+    local J = C.job
+    if J then
+        local e = J.e
+        local gone = U.gone(e)
+        if J.what == "Butcher" or J.what == "Loot" then
+            local done = gone or U.yes(e.a, J.what == "Butcher" and "HasBeenSkinned" or "IsSkeleton")
+            if not done and now < J.till then return end
+            C.job = nil
+            logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s", J.what, e.cn, done and "done" or "NOT done", now - J.t)
+            if J.what == "Loot" then C.looted = C.looted or {}; C.looted[e.key] = true
+            elseif not done then
+                C.bad[e.key] = (C.bad[e.key] or 0) + 1
+                if C.bad[e.key] >= 3 then C.skip[e.key], C.bad[e.key] = now + 60, 0 end
+            end
+            return
+        end
+        if now < J.min then return end
+        C.job = nil
+        local n = J.n
+        if not gone and e.kind == "tree" then local _, m = U.prims(e.a); n = m end
+        if gone or n ~= J.n then
+            logOnce("chit" .. e.kind .. tostring(gone) .. tostring(e.part), "miner: %s (%s, %s) changed after %d hits: parts %s -> %s", e.cn, e.kind, tostring(e.part), (C.bad[e.key] or 0) + 1, tostring(J.n), gone and "gone" or tostring(n))
+            C.bad[e.key] = nil
+            C.last, C.fell = nil, now
+            C.at.tree, C.at.log = 0, 0                           -- something fell or was split: look again now
+        else
+            C.bad[e.key] = (C.bad[e.key] or 0) + 1
+            if C.bad[e.key] >= U.LIMIT[e.kind] then
+                log("miner: %d hits on %s (%s) without a change, left alone for 60 s", C.bad[e.key], e.cn, tostring(e.part or e.kind))
+                C.skip[e.key], C.bad[e.key] = now + 60, nil
+            end
+        end
+    end
+    if now < (PM.hitNext or 0) then return end
+    local it
+    pcall(function() it = me:GetFocusedItemActor() end)
+    local kind = valid(it) and U.tool(it) or nil
+    local x, y, z = actorLoc(me)
+    if not x then return end
+    local L = {}
+    for _, k in ipairs({ "tree", "log", "corpse" }) do for _, e in ipairs(C.near[k] or {}) do
+        if S[k == "corpse" and "mineCorpse" or "mineTree"] and (C.skip[e.key] or 0) <= now then e.d = vlen(e.x - x, e.y - y, e.z - z); L[#L + 1] = e end
+    end end
+    -- the one you are working on first, then logs, then by distance
+    table.sort(L, function(p, q)
+        local a, b = p.key == C.last and 0 or p.kind == "log" and 1 or 2, q.key == C.last and 0 or q.kind == "log" and 1 or 2
+        if a ~= b then return a < b end
+        return p.d < q.d
+    end)
+    C.why = nil
+    local tries, stump = 0, nil
+    for _, e in ipairs(L) do
+        if tries >= 3 then break end
+        if not U.gone(e) then
+            local want, what = nil, "hit"
+            if e.kind == "corpse" then
+                if e.cn:find("Mount") or e.cn:find("Tame") or e.cn:find("Pet") then want = nil          -- your own animals stay
+                elseif U.yes(e.a, "CurrentlyBeingHarvested") then want = nil
+                elseif U.yes(e.a, "IsSkeleton") then want = "pick"
+                elseif U.yes(e.a, "HasBeenSkinned") then
+                    if C.looted and C.looted[e.key] then C.why = C.why or "Take the rest out of the corpse, then it can be broken."
+                    else want, what = "any", "Loot" end
+                elseif U.yes(e.a, "HasBeenSkinned") == false then want, what = "knife", "Butcher" end
+            elseif e.kind == "log" then
+                local s = U.yes(e.a, "RequiresSubdivide")
+                logOnce("clog" .. tostring(s), "miner: log piece %s, still to split: %s", e.cn, tostring(s))
+                if s then want = "axe" end
+            else want = "axe" end
+            local fits = want == "any" or want == kind or want == "pick" and kind == "axe"
+            if want and not fits and e.d < S.mineRange * 100 + 300 then
+                C.why = C.why or (want == "knife" and "Corpse: take a knife to skin it." or want == "axe" and "Tree: take an axe." or "Bones: take a pickaxe.")
+            elseif want and fits then
+                tries = tries + 1
+                local reach = S.mineRange * 100
+                if what ~= "hit" then reach = math.min(reach, 350) end      -- the game's own interact distance
+                local P, n = U.point(me, e, reach)
+                if P and what ~= "hit" then
+                    local ok, dur = U.interact(me, e, what, P)
+                    C.first, C.sent, C.by = C.first or now, now, "mineCorpse"
+                    if ok then C.job = { e = e, what = what, t = now, till = now + (what == "Loot" and 2 or math.max(dur, 1) + 6) }
+                    else C.skip[e.key] = now + 60 end
+                    return
+                elseif P then
+                    if e.kind == "tree" and e.part == "stump" and e.key ~= C.last then      -- stumps last, and not while the tree is falling
+                        if now - (C.fell or 0) > 4 then stump = stump or { e, P, n } end
+                    else U.hit(C, me, e, P, n, now); return end
+                end
+            end
+        end
+    end
+    if stump then U.hit(C, me, stump[1], stump[2], stump[3], now); return end
+    C.next = now + 0.25
+end
+function UI.CHOP.leave(now)                                      -- world change, no game call
+    local C = UI.CHOP.C
+    UI.CHOP.C = nil
+    if not C or C.auth or S.chopOk or not C.sent or now - C.sent > 10 then return end
+    S[C.by], S.chopKick = false, true
+    saveSoon()
+    log("miner as client: world change %.1f s after a tree / corpse request, probably kicked -> switched off", now - C.sent)
+end
+function UI.CHOP.text()
+    local C = UI.CHOP.C
+    if S.chopKick and not C then return "Trees / corpses: off, the server closed the connection right after a request." end
+    if not C then return "Trees: axe. Corpses: knife to skin, pickaxe for the bones. Mind the falling tree." end
+    local J = C.job
+    if J and J.what == "Butcher" then return "Skinning, stay here..." end
+    if J and J.what == "Loot" then return "Taking the loot..." end
+    if J then return string.format("Hitting %s, %d hits so far.", C.lastE, C.hits) end
+    return C.why or "No tree or corpse in reach. A tree may only count once you look at it."
+end
+
 function PM.boostText()
     if not PM.bsAuth then return "Host / solo only: a server kicks clients for this." end
     if not S.boostHost then return "Off. Test: gives your character a bonus." end
@@ -3452,7 +3749,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { itemFav = true, itemOk = true, itemKick = true, mineHitOk = true, mineKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { itemFav = true, itemOk = true, itemKick = true, mineHitOk = true, mineKick = true, chopOk = true, chopKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -4720,11 +5017,14 @@ local function cardsFor(id)
                 { t = "text", text = function() return string.format("%d things shown. Red creature = it is after you.", ESP.count) end },
             } },
             { title = "ORE TYPES", items = { { t = "chips", cols = 3, items = ores } } },
-            { title = "ORE MINER", items = {
-                { t = "toggle", k = "mineOn", label = "Mine ores near you (pickaxe)" },
+            { title = "AUTO MINER", items = {
+                { t = "toggle", k = "mineOn", label = "Mine ores" },
+                { t = "toggle", k = "mineTree", label = "Mine trees" },
+                { t = "toggle", k = "mineCorpse", label = "Mine corpses" },
                 { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
                 { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
                 { t = "text", text = PM.mineText },
+                { t = "text", text = UI.CHOP.text },
             } },
             { title = "RANGE", items = {
                 { t = "slider", k = "liveRange", label = "Creatures / tames", min = 20, max = 500, step = 10, fmt = "%d m" },
@@ -5789,6 +6089,7 @@ function UI.onMapChange(why)
     log("world change (%s): old references dropped, trainer paused", tostring(why or "?"))
     UI.mapLoadAt, UI.mapArm, UI.leaving = os.clock(), true, nil
     PM.mineLeave(os.clock())
+    UI.CHOP.leave(os.clock())
     UI.FIX.leave()
     UI.ITM.leave(os.clock())
     cache.pc = nil
@@ -5948,6 +6249,7 @@ local function gameTick()
     if PM.otAt and now - PM.otAt < 2 and not M.auth then PM.pullCheck(now, PM.over, "pullOwn", "overweight as client") end
     UI.timed("boost", PM.boostTick, pc, me, now)
     if UI.CUR.check then UI.timed("currency", UI.CUR.tick, now) end
+    UI.timed("chop", UI.CHOP.tick, pc, me, now)
     UI.timed("miner", PM.mineTick, pc, me, now)
     VIS.fcam = FC.cam
     UI.timed("world", VIS.tick, pc, me, now, M.auth)

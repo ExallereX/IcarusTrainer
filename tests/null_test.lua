@@ -17,6 +17,8 @@ local function run()
     E.held.ThumbMouseButton = true
     E.load(HERE .. "/out/run_null/IcarusTrainer/", ON); E.tick(330)
     do local at, it = E.me.loc, E.inHand; E.me.loc, E.inHand = E.vec(3700, 1000, 0), E.pick; ICT_TEST.S.mineOn = true; E.tick(80); ICT_TEST.S.mineOn = false; E.me.loc, E.inHand = at, it; E.tick(5) end
+    do local S, at, it = ICT_TEST.S, E.me.loc, E.inHand; E.me.loc = E.vec(3700, 1000, 0); S.mineTree, S.mineCorpse = true, true; E.inHand = E.axe; E.tick(80); E.inHand = E.knife; E.tick(60)
+        E.carcass.IsSkeleton = 1; E.inHand = E.pick; E.tick(260); S.mineTree, S.mineCorpse = false, false; E.me.loc, E.inHand = at, it; E.tick(5) end
     do local S, it = ICT_TEST.S, E.inHand; E.inHand = E.gun; S.ammoOn, S.gunSpeed, S.wallShot = true, 2, true; E.tick(10); E.gunFire.LastFireTime = E.gunFire.LastFireTime + 1; E.tick(15); S.ammoOn, S.gunSpeed, S.wallShot = false, 1, false; E.inHand = E.pick; S.repairOn = true; E.pickDur.Value = 100; E.tick(40); S.repairOn = false; E.tick(5); E.inHand = it end
     for _, k in ipairs({ "F9", "F10", "F5", "F11", "F12" }) do E.press(k); E.tick(15) end
     E.press("INS"); E.tick(5); E.press("INS"); E.tick(5)

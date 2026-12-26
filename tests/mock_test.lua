@@ -678,6 +678,90 @@ do
     S.repairOn = false; E.AUTH = true; E.inHand = nil; D.Value = 900; E.tick(20)
 end
 
+-- trees and corpses ------------------------------------------------------------------
+do
+    local S, me0, hand, auth = T.S, E.me.loc, E.inHand, E.AUTH
+    -- a mesh: ball of r cm; "simple" = only without the exact triangles
+    local function ball(owner, x, y, z, r, f)
+        f = f or {}
+        local m; m = E.U(f, f.cls or "StaticMeshComponent"); m.rock, m.ball = owner, { x, y, z, r }
+        m.K2_LineTraceComponent = function(self, ...)
+            assert(select("#", ...) == 9, "K2_LineTraceComponent: 9 parameters")
+            local a, b, cx, _, _, hl, hn, _, out = ...
+            if self.off or (self.simple and cx) then return false end
+            local dx, dy, dz = b.X - a.X, b.Y - a.Y, b.Z - a.Z; local L = math.sqrt(dx * dx + dy * dy + dz * dz); dx, dy, dz = dx / L, dy / L, dz / L
+            local ox, oy, oz = a.X - x, a.Y - y, a.Z - z
+            local B, C = ox * dx + oy * dy + oz * dz, ox * ox + oy * oy + oz * oz - r * r
+            local D = B * B - C; if D < 0 then return false end
+            local t = -B - math.sqrt(D); if t < 0 or t > L then return false end
+            hl.X, hl.Y, hl.Z = a.X + dx * t, a.Y + dy * t, a.Z + dz * t; hn.X, hn.Y, hn.Z = -dx, -dy, -dz
+            out.Component, out.PhysMaterial = E.weakTo(m), E.weakTo(nil)
+            return true
+        end
+        return m
+    end
+    local kslo = E.objects["/Script/Engine.Default__KismetSystemLibrary"]
+    local gcb = kslo.GetComponentBounds
+    kslo.GetComponentBounds = function(self, c, o, b, sp) local q = rawget(c, "ball"); if q then o.X, o.Y, o.Z = q[1], q[2], q[3]; b.X, b.Y, b.Z = q[4], q[4], q[4] elseif gcb then return gcb(self, c, o, b, sp) end end
+    local log = {}
+    local function tool(name) return E.actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function() return E.arr({ E.chopHit }) end, ItemData = { ItemStaticData = { RowName = { ToString = function() return name end } }, ItemDynamicData = E.arr({ { PropertyType = 7, Value = 1 } }) } }) end
+    E.chopHit = E.U({ ToolDamage = { Mining_Radius = 0, Mining_Efficiency = 0, Melee_Damage = 0 }, InvokeHit = function(_, h)
+        assert(rawget(h.Component, "weak") and h.bBlockingHit and h.Component:Get().rock == h.Actor, "hit incomplete")
+        log[#log + 1] = { t = E.t, a = h.Actor, c = h.Component:Get() }; if E.chop then E.chop(h.Actor, h.Component:Get(), #log) end end }, "BP_ActionableBehaviour_Generic_Melee_C")
+    local axe, pick, knife = tool("Platinum_Axe"), tool("Iron_Pickaxe"), tool("Metal_Knife")
+    local function off() S.mineOn, S.mineTree, S.mineCorpse = false, false, false; E.tick(5); log = {} end
+    off(); S.esp, S.cardOn, S.aimOn = false, false, false; E.AUTH = true; E.me.loc = E.vec(3700, 5000, 0)
+    -- one tree: 4 hits fell it, the lying trunk (2 hits) becomes a log, the log (3 hits) becomes wood; the stump goes last
+    local tree = E.actor("BP_TreeBase_C", 4000, 5000, -90, {}); tree.TreePrimitives = E.arr({})
+    tree.ProxyTreeMesh = ball(tree, 4000, 5000, 0, 60)
+    local stump = ball(tree, 4000, 5000, -80, 40, { TreePrimitiveType = 1 })
+    local far = E.actor("BP_TreeBase_C", 9000, 5000, 0, {}); far.TreePrimitives, far.ProxyTreeMesh = E.arr({}), ball(far, 9000, 5000, 0, 60)
+    local pooled = E.actor("BP_TreeBase_C", 3800, 5000, 0, { bHidden = 1 }); pooled.TreePrimitives, pooled.ProxyTreeMesh = E.arr({}), ball(pooled, 3800, 5000, 0, 60)
+    E.byClass.TreeBase, E.byClass.BP_StaticItem_TreePrimitive_C = { far, pooled, tree }, {}
+    local fallen, piece; local n1, n2, n3, n4 = 0, 0, 0, 0
+    E.chop = function(a, c)
+        if a == tree and c == tree.ProxyTreeMesh then n1 = n1 + 1
+            if n1 == 4 then tree.ProxyTreeMesh.off = true; tree.TreePrimitives = E.arr({ stump }); fallen = E.actor("BP_TreeBase_C", 3800, 5300, -60, {})
+                local t1, br = ball(fallen, 3800, 5250, -60, 40, { TreePrimitiveType = 2 }), ball(fallen, 3750, 5050, -60, 40, { TreePrimitiveType = 3 }); fallen.TreePrimitives = E.arr({ br, t1 }); fallen.ProxyTreeMesh = E.null("Tree.ProxyTreeMesh"); fallen.trunk = t1
+                E.byClass.TreeBase = { far, pooled, tree, fallen } end
+        elseif a == fallen then check(c == fallen.trunk, "hits a branch"); n2 = n2 + 1
+            if n2 == 2 then fallen.bActorIsBeingDestroyed = true; E.byClass.TreeBase = { far, pooled, tree }; piece = E.actor("BP_StaticItem_TreePrimitive_C", 3800, 5250, -60, { RequiresSubdivide = 1 }); piece.StaticMeshRoot = ball(piece, 3800, 5250, -60, 40); piece.StaticMeshRoot.simple = true
+                local small = E.actor("BP_StaticItem_TreePrimitive_C", 3750, 5000, -60, { RequiresSubdivide = 0 }); small.StaticMeshRoot = ball(small, 3750, 5000, -60, 20); E.byClass.BP_StaticItem_TreePrimitive_C = { piece, small } end
+        elseif a == piece then n3 = n3 + 1; if n3 == 3 then piece.bActorIsBeingDestroyed = true; E.byClass.BP_StaticItem_TreePrimitive_C = {} end
+        elseif c == stump then n4 = n4 + 1 else error("hits something else: " .. tostring(a)) end
+    end
+    E.inHand = pick; S.mineTree = true; E.tick(200); check(#log == 0, "tree hit with a pickaxe");
+    check(T.UI.CHOP.text():find("take an axe"), "text without axe: " .. T.UI.CHOP.text())
+    E.inHand = axe; E.tick(400); check(n1 == 4 and n2 == 2 and n3 == 3, "tree " .. n1 .. " trunk " .. n2 .. " log " .. n3); check(E.logHas("miner: log piece .* still to split: true"), "log piece not in the log")
+    for i = 2, #log do check(log[i].t - log[i - 1].t >= 0.99, "faster than the slider") end
+    E.tick(1000); check(n4 >= 20 and n4 <= 31 and E.logHas("30 hits on BP_TreeBase_C %(stump%) without a change"), "stump is hit for ever: " .. n4)
+    local k = #log; E.tick(400); check(#log == k, "hits after giving up"); check(E.shown() ~= nil and not E.logHas("ERROR in chop"), "error")
+    -- switch off: nothing; ores are not touched with an axe in the hand
+    off(); tree.bActorIsBeingDestroyed = true; E.byClass.TreeBase = { far }
+    -- corpse: knife -> skin, loot, then the bones with a pickaxe; a corpse with loot left in it is never hit
+    local asked = {}
+    local function corpse(cn, x, y) local c = E.actor(cn, x, y, 0, { HasBeenSkinned = 0, IsSkeleton = 0, CurrentlyBeingHarvested = 0 }); c.SkeletalMeshRoot = ball(c, x, y, 0, 50, { cls = "SkeletalMeshComponent" })
+        local but, loot = E.U({ InteractType = 2, BaseSkinningDuration = 2 }, "BP_Interactable_Butcher_Animal_C"), E.U({ InteractType = 1 }, "BP_Interactable_Loot_Skinned_Animal_C")
+        c.K2_GetComponentsByClass = function() return E.arr({ loot, but }) end; return c end
+    local wolf, pet = corpse("BP_Wolf_Corpse_C", 3900, 5000), corpse("BP_Buffalo_Mount_Corpse_C", 3750, 5000)
+    E.byClass.BP_GOAP_Corpse_C = { pet, wolf }
+    E.me.UpdateCachedActiveInteractableHit = function(self, h) assert(h.Component:Get().rock == h.Actor); self.look = h.Actor end
+    E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty }; if ty == 2 then self.look.CurrentlyBeingHarvested = 1; self.look.due = E.t + 3 elseif self.look.lootAll ~= false then self.look.IsSkeleton = 1 end end
+    E.chop = function(a) check(a == wolf and wolf.IsSkeleton == 1, "corpse hit too early"); wolf.n = (wolf.n or 0) + 1; if wolf.n == 5 then wolf.bActorIsBeingDestroyed = true end end
+    E.inHand = pick; S.mineCorpse = true; E.tick(100); check(#asked == 0 and #log == 0, "skinned without a knife"); check(T.UI.CHOP.text():find("take a knife"), "text without knife")
+    E.inHand = knife; E.tick(40); check(#asked == 1 and asked[1][1] == wolf and asked[1][2] == 2, "not skinned"); E.tick(20); check(#asked == 1, "asked again while skinning")
+    wolf.HasBeenSkinned, wolf.CurrentlyBeingHarvested, wolf.lootAll = 1, 0, false; E.tick(100); check(#asked == 2 and asked[2][2] == 1, "loot not taken: " .. #asked); check(#log == 0 and T.UI.CHOP.text():find("Take the rest"), "text with loot left")
+    E.inHand = pick; E.tick(100); check(#log == 0 and #asked == 2, "loot destroyed"); wolf.IsSkeleton = 1; E.inHand = knife; E.tick(40); check(#log == 0, "bones with a knife"); E.inHand = pick; E.tick(300); check(wolf.n == 5, "bones: " .. tostring(wolf.n))
+    check(pet.HasBeenSkinned == 0 and not asked[3], "own animal skinned")
+    -- skinning that never happens: three tries, then left alone
+    local w2 = corpse("BP_Wolf_Corpse_C", 3900, 5000); E.byClass.BP_GOAP_Corpse_C = { w2 }; asked = {}; E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty } end; E.inHand = knife; E.tick(900); check(#asked == 3, "tries: " .. #asked)
+    -- an axe does not mine ore, and the three switches are in the menu
+    off(); E.byClass.BP_GOAP_Corpse_C = {}; E.me.loc = E.vec(3700, 1000, 0); E.inHand = axe; E.iron.VoxelState.bIsFullyMined = 0; S.mineOn = true; E.tick(200); check(#log == 0, "ore hit with an axe"); off()
+    menu("Visuals"); E.tick(5); local sh = E.shown(); check(sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
+    kslo.GetComponentBounds = gcb; E.chop = nil; 
+    E.byClass.TreeBase, E.byClass.BP_StaticItem_TreePrimitive_C, E.byClass.BP_GOAP_Corpse_C = nil, nil, nil; E.me.loc, E.inHand, E.AUTH = me0, hand, auth; E.tick(20)
+end
+
 -- item spawner ----------------------------------------------------------------------
 do
     local S, bag = T.S, E.me.BackpackInventory

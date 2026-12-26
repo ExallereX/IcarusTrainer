@@ -300,6 +300,20 @@ function E.setup()
         return v
     end
     E.voxel = voxel
+    -- a tree, a log and a corpse next to the iron; every trace on them hits 1 m in front of you
+    local function plain(cls, f)
+        local m = U(f or {}, cls)
+        m.K2_LineTraceComponent = function(self, a, b, _, _, _, hl, hn, _, out)
+            hl.X, hl.Y, hl.Z, hn.X, hn.Y, hn.Z = a.X + (b.X - a.X) * 0.1, a.Y + (b.Y - a.Y) * 0.1, a.Z + (b.Z - a.Z) * 0.1, 0, 0, 1
+            out.Component, out.PhysMaterial = E.weakTo(self), E.weakTo(nil); return true
+        end
+        return m
+    end
+    E.tree = actor("BP_TreeBase_C", 3900, 1200, 0, { ProxyTreeMesh = plain("StaticMeshComponent"), TreePrimitives = E.arr({ plain("BP_TreePrimitive_C", { TreePrimitiveType = 2 }) }) })
+    E.log = actor("BP_StaticItem_TreePrimitive_C", 3900, 900, 0, { StaticMeshRoot = plain("StaticMeshComponent"), RequiresSubdivide = 1 })
+    E.carcass = actor("BP_Wolf_Corpse_C", 3800, 1100, 0, { SkeletalMeshRoot = plain("SkeletalMeshComponent"), HasBeenSkinned = 0, IsSkeleton = 0, CurrentlyBeingHarvested = 0 })
+    E.butcher = U({ InteractType = 2, BaseSkinningDuration = 2 }, "BP_Interactable_Butcher_Animal_C")
+    E.carcass.K2_GetComponentsByClass = function() return E.arr({ E.butcher }) end
 
     E.iron = voxel("Metal_Normal", 4000, 1000, 0)
     E.gold = voxel("Gold_Voxel", 4500, -800, 0)
@@ -380,6 +394,12 @@ function E.setup()
     E.pickDur = { PropertyType = 6, Value = 900 }
     E.pick = actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function(_, cls) return arr(cls == E.objects["/Script/Icarus.DurableComponent"] and { E.dur } or { E.pickHit }) end,
         ItemData = { ItemStaticData = row("Iron_Pickaxe"), ItemDynamicData = arr({ { PropertyType = 7, Value = 1 }, E.pickDur }) } })       -- a struct, never empty
+    E.chopAsk = 0
+    E.chopHit = U({ ToolDamage = { Mining_Radius = 0, Mining_Efficiency = 0, Melee_Damage = 0 }, InvokeHit = function(_, h) assert(rawget(h.Component, "weak") and h.Actor); E.chopAsk = E.chopAsk + 1 end }, "BP_ActionableBehaviour_Generic_Melee_C")
+    local function tool(n) return actor("SkeletalItem", 0, 0, 0, { K2_GetComponentsByClass = function() return arr({ E.chopHit }) end, ItemData = { ItemStaticData = row(n), ItemDynamicData = arr({ { PropertyType = 7, Value = 1 } }) } }) end
+    E.axe, E.knife = tool("Platinum_Axe"), tool("Metal_Knife")
+    me.UpdateCachedActiveInteractableHit = function(self, h) assert(rawget(h.Component, "weak") and h.Actor) end
+    me.OnInteract = function(self, ty) assert(ty == 2); E.chopAsk = E.chopAsk + 1 end
     E.proxy = U({ Cheat_SetDurabilityOnFocusedItem = function(self, n) assert(math.type(n) == "integer"); self.fix = (self.fix or 0) + 1; self.fixTo = n; if E.noFix ~= true then E.pickDur.Value, E.dur.Durability = n, n end end,
         Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
@@ -501,7 +521,7 @@ function E.setup()
         ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),
         ["/Script/Icarus.IcarusMountCharacter"] = cls("IcarusMountCharacter"),
     }
-    E.byClass = {
+    E.byClass = { TreeBase = { E.tree }, BP_StaticItem_TreePrimitive_C = { E.log }, BP_GOAP_Corpse_C = { E.carcass },
         PlayerController = { pc },
         IcarusPlayerCharacter = { me, friend },
         IcarusNPCCharacter = { E.wolf, E.bear, E.dead, E.moa, E.trader },

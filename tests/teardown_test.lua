@@ -131,6 +131,16 @@ for _, known in ipairs({ false, true }) do
     E.setup(); E.t = E.t + 12; E.tick(300); check(#E.given == 0, "job goes on in the new world")
 end
 
+-- trees and corpses as a client: thrown out right after a request -> that switch goes off
+for _, c in ipairs({ { "mineTree", "axe", false }, { "mineCorpse", "knife", false }, { "mineTree", "axe", true } }) do
+    start()
+    local S = ICT_TEST.S
+    E.AUTH = false; E.me.loc = E.vec(3700, 1000, 0); E.inHand = E[c[2]]; S.chopOk, S.chopKick, S[c[1]] = c[3], false, true
+    E.tick(60); check(E.chopAsk > 0, c[1] .. " did not ask")
+    E.freeWorld(); E.hooks.loadmap(); untouched("world change with " .. c[1])
+    check(S[c[1]] == c[3] and S.chopKick == not c[3], c[1] .. " after a kick: " .. tostring(S[c[1]]))
+end
+
 -- ore miner as a client: thrown out right after a request -> off, and it stays off
 for _, known in ipairs({ false, true }) do
     start()
