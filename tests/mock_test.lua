@@ -682,21 +682,36 @@ end
 do
     local S, bag = T.S, E.me.BackpackInventory
     local w0 = bag.CurrentWeight
-    local function btn(label, n) E.click(E.find("^" .. label .. "$").slotRef.pos.X + 2, E.find("^" .. (n or label) .. "$").slotRef.pos.Y) end
-    menu("Items"); E.tick(20); check(E.logHas("items: 34 names read"), "list"); check(E.itemReads == 1, "list read " .. E.itemReads .. " times")
-    check(E.shown():find("Page 1 of 5, 34 items"), "whole list"); E.clickText("^Previous page$"); E.tick(5); check(E.shown():find("Page 5 of 5"), "previous page")
-    E.type("pick"); E.tick(5); local s = E.shown(); check(s:find("Iron Pickaxe") and s:find("Stone Pickaxe") and s:find("Pickaxe Rack") and not s:find("Metal Part"), "search")
-    check(E.find("^Pickaxe Rack$").slotRef.pos.Y < E.find("^Iron Pickaxe$").slotRef.pos.Y, "names that start with it come first")
-    E.type(" iron"); E.tick(5); check(E.shown():find("Iron Pickaxe") and not E.shown():find("Stone Pickaxe"), "two words")
-    check(not E.shown():find("Next page"), "one page"); E.press("DEL"); E.type("metal"); E.tick(5); check(E.shown():find("Page 1 of 4, 30 items"), "pages")
-    E.clickText("^Next page$"); E.tick(5); check(E.shown():find("Page 2 of 4"), "next page"); E.press("DEL"); E.type("zzz"); E.tick(5); check(E.shown():find("No item with this name"), "no hit")
-    E.press("RETURN"); check(E.shown():find("No item with this name"), "enter"); E.press("DEL"); E.type("iron p"); E.tick(5)
+    local I = T.UI.ITM
+    local function ids() local t = {}; for _, it in ipairs(I.find()) do t[#t + 1] = it.id end return t end
+    local function pics() local n = 0; for _, w in ipairs(E.widgets) do if w.soft and w.vis == 3 then n = n + 1 end end return n end
+    local function btn(label) E.clickText("^" .. label .. "$") end
+    menu("Items"); E.tick(1); check(pics() == 0, "white boxes while loading"); E.tick(60)
+    check(E.logHas("items: 34 names read"), "list"); check(E.itemReads == 1, "list read " .. E.itemReads .. " times"); check(E.logHas("items: 33 of 34 with the game's own name"), "names")
+    check(pics() == 33, "pictures: " .. pics()); check(E.shown():find("Pickaxe Rack"), "item without a picture has no name"); check(E.shown():find("34 items"), "count")
+    local loads = E.picLoads; E.tick(100); check(E.picLoads == loads, "pictures loaded again and again")
+    E.type("pick"); E.tick(5); check(#ids() == 3 and ids()[1] == "Pickaxe_Rack", "search " .. table.concat(ids(), ",")); check(E.picLoads == loads, "search loads known pictures again")
+    E.type(" iron"); E.tick(5); check(#ids() == 1 and ids()[1] == "Iron_Pickaxe", "two words"); E.press("DEL"); E.type("oak"); E.tick(5); check(ids()[1] == "Wood", "the game's name"); E.press("DEL"); E.type("wood"); E.tick(5); check(ids()[1] == "Wood", "id")
+    E.press("DEL"); E.type("zzz"); E.tick(5); check(E.shown():find("No item with this name") and pics() == 0, "no hit"); btn("Clear"); E.tick(5); check(#ids() == 34, "clear")
+    -- pictures that never arrive, and a UE4SS that refuses the call: names instead, nothing white, no error
+    local P = T.UI.PIC
+    local function fresh() for _, e in ipairs(P.all) do e.widget:SetVisibility(1) end; P.reset() end
+    E.noPics = true; fresh(); E.tick(150); check(pics() == 0 and E.shown():find("Metal Part 7"), "names when pictures never come"); E.noPics = nil
+    E.picErr = true; fresh(); E.tick(30); check(pics() == 0 and E.logHas("pictures: not loaded") and E.shown():find("Iron Pickaxe"), "names when the call fails"); E.picErr = nil; fresh(); E.tick(60); check(pics() == 33, "pictures are back")
+    -- scrolling: list made longer than the window
+    local keep = I.list; I.list = {}; for i = 1, 400 do I.list[i] = keep[(i - 1) % #keep + 1] end; I.ver = I.ver + 1; E.tick(3)
+    check(I.top == 0, "top"); E.press("PAGE_DOWN"); E.tick(3); local r1 = I.top; check(r1 == I.rows, "page down"); E.wheel.MouseScrollDown = true; E.tick(1); E.wheel.MouseScrollDown = nil; E.tick(2); check(I.top == r1 + 1, "wheel " .. I.top)
+    for _ = 1, 20 do E.press("PAGE_DOWN") end; E.tick(3); check(I.top == math.ceil(400 / 11) - I.rows, "end of the list " .. I.top); for _ = 1, 20 do E.press("PAGE_UP") end; E.tick(3); check(I.top == 0, "start of the list")
+    I.list = keep; I.ver = I.ver + 1; E.type("iron p"); E.tick(5)
+    -- choose with a click on the tile
+    check(not E.find("^Give$"), "Give without an item"); E.press("RETURN"); E.tick(30); check(#E.given == 0, "enter without an item")
+    do local w; for _, e in ipairs(E.widgets) do if e.soft == "Iron_Pickaxe" and e.vis == 3 then w = e end end; E.click(w.slotRef.pos.X + 5, w.slotRef.pos.Y + 5); E.tick(5); check(I.sel == "Iron_Pickaxe" and E.shown():find("50 g"), "tile click") end
     -- host: one, then ten, each row handed over whole
     E.AUTH = true; E.tick(5); btn("Give"); E.tick(60); check(#E.given == 1 and E.given[1] == "Iron_Pickaxe" and E.logHas("items: Iron_Pickaxe arrived as host, bags"), "one item: " .. #E.given)
     E.clickText("^10$"); E.tick(3); btn("Give"); E.tick(400); check(#E.given == 11, "ten items: " .. #E.given); check(E.shown():find("Iron Pickaxe: 10 sent"), "text")
     -- favourites stay after a search is cleared, and are not part of a profile
-    btn("Fav"); E.tick(5); check(S.itemFav == "Iron_Pickaxe" and E.shown():find("Unfav"), "favourite"); E.press("DEL"); E.type("wood"); E.tick(5); check(E.shown():find("Iron Pickaxe"), "favourite not listed")
-    btn("Unfav"); E.tick(5); check(S.itemFav == "", "favourite not removed"); E.press("DEL"); E.type("iron p")
+    btn("Favourite"); E.tick(5); check(S.itemFav == "Iron_Pickaxe" and E.shown():find("Remove favourite"), "favourite"); E.press("DEL"); btn("Favourites %(1%)"); E.tick(5); check(#ids() == 1 and ids()[1] == "Iron_Pickaxe", "only favourites"); btn("Favourites %(1%)"); E.tick(5); check(#ids() == 34, "all again")
+    btn("Remove favourite"); E.tick(5); check(S.itemFav == "", "favourite not removed"); E.press("DEL"); E.type("iron p")
     -- stop
     E.clickText("^100$"); E.tick(3); btn("Give"); E.tick(60); local n = #E.given; E.clickText("^Stop$"); E.tick(100); check(n > 11 and #E.given <= n + 1, "stop: " .. n .. " " .. #E.given)
     -- client: one item, ten seconds, then the rest; the next job does not wait
@@ -708,7 +723,7 @@ do
     -- UE4SS cannot hand the data over
     E.itemErr = true; E.given = {}; btn("Give"); E.tick(100); check(#E.given == 1 and E.logHas("items: request failed"), "error: " .. #E.given); E.itemErr = nil
     -- after a kick the first click only asks
-    S.itemOk, S.itemKick, S.itemN = false, true, 1; E.given = {}; btn("Give"); E.tick(30); check(#E.given == 0, "no question after a kick"); btn("Give"); E.tick(30); check(#E.given == 1, "second click")
+    S.itemOk, S.itemKick, S.itemN = false, true, 1; E.given = {}; btn("Give"); E.tick(30); check(#E.given == 0, "no question after a kick"); E.press("RETURN"); E.tick(30); check(#E.given == 1, "second click, with enter")
     E.tick(700); S.itemOk, S.itemKick = false, false; E.press("DEL"); E.AUTH = true; bag.CurrentWeight = w0; close(); E.tick(10)
 end
 

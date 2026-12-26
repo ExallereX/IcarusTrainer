@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.11.0"
+local VERSION = "0.12.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -616,7 +616,56 @@ local function gText(txt, x, y, col, size, ax, ay, bold, maxW)
     showEl(e)
 end
 
+-- Pictures of the game (item icons). A widget keeps its item, so scrolling only loads what is new. set(img) starts the
+-- game's own loading in the background; until the picture is there, the widget stays hidden (it would be a white box).
+UI.PIC = { MAX = 260, new = 0, frame = 0 }
+function UI.PIC.reset() UI.PIC.all, UI.PIC.by, UI.PIC.new = {}, {}, 0 end
+UI.PIC.reset()
+function UI.PIC.draw(id, x, y, size, set)                       -- true = picture is on the screen, nil = still loading, false = no picture
+    local P = UI.PIC
+    local e = P.by[id]
+    if not e then
+        if P.new >= 8 then return nil end                        -- a few per frame
+        if #P.all < P.MAX then
+            local img, slot = newImage("GuiI", Z.guiText)
+            styleBrush(img)
+            e = { widget = img, img = img, slot = slot, shown = false }
+            P.all[#P.all + 1] = e
+        else
+            for _, o in ipairs(P.all) do if o.used < P.frame - 1 and (not e or o.used < e.used) then e = o end end
+            if not e then return nil end
+            P.by[e.id] = nil
+        end
+        P.new = P.new + 1
+        hideEl(e)
+        e.id, e.state, e.t = id, nil, os.clock()
+        P.by[id] = e
+        local ok, err = pcall(function() e.img:SetBrushFromTexture(nil, false); return set(e.img) end)
+        if not ok then
+            logOnce("pic", "pictures: not loaded: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " ")))
+            e.state = false
+        elseif err == false then e.state = false end
+    end
+    e.used = P.frame
+    if e.state == nil then
+        local ok, tex = pcall(function() return e.img.Brush.ResourceObject end)
+        if ok and tex and valid(tex) then e.state = true; logOnce("picok", "pictures: first one loaded after %.2f s", os.clock() - e.t)
+        elseif os.clock() - e.t > 5 then e.state = false; logOnce("picslow", "pictures: nothing after 5 s for %s", id) end
+    end
+    if not e.state then hideEl(e); return e.state end
+    if e.a ~= G.alpha then e.img:SetColorAndOpacity({ R = 1, G = 1, B = 1, A = G.alpha }); e.a = G.alpha end
+    moveSlot(e, x, y, size, size)
+    showEl(e)
+    return true
+end
+function UI.PIC.finish()                                         -- hide what this frame did not draw
+    local P = UI.PIC
+    for _, e in ipairs(P.all) do if e.used ~= P.frame then hideEl(e) end end
+    P.new, P.frame = 0, P.frame + 1
+end
+
 local function gEnd()
+    UI.PIC.finish()
     for i = GP.ri + 1, #GP.rects do hideEl(GP.rects[i]) end
     for i = GP.ti + 1, #GP.texts do hideEl(GP.texts[i]) end
     G.focus = G.focusNew
@@ -625,6 +674,7 @@ end
 local function hideGui()
     for _, e in ipairs(GP.rects) do hideEl(e) end
     for _, e in ipairs(GP.texts) do hideEl(e) end
+    for _, e in ipairs(UI.PIC.all) do hideEl(e) end
     G.shown = false
 end
 
@@ -719,6 +769,7 @@ function UI.build()
     UI.textSize = S.textSize
 
     GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
+    UI.PIC.reset()
     G.built = true
 
     local TT = newLabel(14, 0, Z.toast)
@@ -4037,6 +4088,11 @@ UI.hbClick = HUD.click
 
 UI.hideHud = HUD.hide
 
+local function gCell(x, y, w, h, sel, hv, k, edgeCol)
+    gRect(x, y, w, h, sel and (edgeCol or T.green) or (hv and T.ctrlHov or T.cardEdge), 1, 2 * k)
+    gRect(x + 1, y + 1, w - 2, h - 2, sel and T.greenBg or (hv and T.ctrl or T.field), 1, 2 * k)
+end
+
 ------------------------------------------------------------------------------
 -- Tab content
 ------------------------------------------------------------------------------
@@ -4086,16 +4142,68 @@ end
 -- (decompiled with the user's permission, 26 Dec). The item data is the row of the game's own item table, handed over
 -- unchanged as a whole. One request = one row; a server may ignore it or throw a client out, hence the test item first.
 ------------------------------------------------------------------------------
-UI.ITM = { next = 0, q = "", page = 1, ROWS = 8 }
-function UI.ITM.table()                                          -- looked up by path each time, only the path is kept
-    local I = UI.ITM
+UI.ITM = { next = 0, top = 0, ver = 0, info = {}, paths = {} }
+function UI.ITM.table(cls)                                       -- looked up by path each time, only the path is kept
+    local P = UI.ITM.paths
+    cls = cls or "ItemTemplateTable"
     local t
-    if I.path then pcall(function() t = StaticFindObject(I.path) end)
+    if P[cls] then pcall(function() t = StaticFindObject(P[cls]) end)
     else
-        pcall(function() t = FindFirstOf("ItemTemplateTable") end)
-        if t and valid(t) then pcall(function() I.path = toStr(t:GetFullName()):match("^%S+%s+(.+)$") end) end
+        pcall(function() t = FindFirstOf(cls) end)
+        if t and valid(t) then pcall(function() P[cls] = toStr(t:GetFullName()):match("^%S+%s+(.+)$") end) end
     end
     return t and valid(t) and t or nil
+end
+function UI.ITM.tabs()                                           -- template -> static item -> name, picture, weight, stack
+    local I = UI.ITM
+    local a, b, c = I.table(), I.table("ItemsStaticTable"), I.table("ItemableTable")
+    if a and b and c then return { a, b, c } end
+    logOnce("itemtabs", "items: tables missing: static %s, itemable %s", tostring(b ~= nil), tostring(c ~= nil))
+    return nil
+end
+function UI.ITM.row(id, t)                                       -- the row with name and picture; use it at once, never keep it
+    local ok, row = pcall(function()
+        local a = t[1]:FindRow(id)
+        local b = a and UI.row(a, "ItemStaticData")
+        local d = b and t[2]:FindRow(b)
+        local n = d and UI.row(d, "Itemable")
+        return n and t[3]:FindRow(n)
+    end)
+    return ok and row or nil
+end
+function UI.ITM.names()                                          -- the names the game shows, 25 items per frame, once per start
+    local I = UI.ITM
+    if not I.list or I.named then return end
+    local t = I.tabs()
+    if not t then I.named = true; return end
+    I.nameAt = I.nameAt or 0
+    for _ = 1, 25 do
+        I.nameAt = I.nameAt + 1
+        local it = I.list[I.nameAt]
+        if not it then break end
+        local row = I.row(it.id, t)
+        if row then
+            local ok, n = pcall(function() return row.DisplayName:ToString() end)
+            if ok and type(n) == "string" and n ~= "" then it.name = n; it.low = n:lower() .. " " .. it.low; I.has[it.id] = n; I.nNames = (I.nNames or 0) + 1 end
+            pcall(function() it.weight = tonumber(row.Weight) end)
+            pcall(function() it.stack = tonumber(row.MaxStack) end)
+        end
+    end
+    if I.nameAt < #I.list then return end
+    I.named = true
+    table.sort(I.list, function(a, b) if a.low ~= b.low then return a.low < b.low end return a.id < b.id end)
+    I.ver = I.ver + 1
+    log("items: %d of %d with the game's own name", I.nNames or 0, #I.list)
+end
+function UI.ITM.icon(id)                                         -- hands the picture's address from the row to the widget
+    return function(img)
+        local I = UI.ITM
+        local t = I.tabs()
+        local row = t and I.row(id, t)
+        if not row then return false end
+        img:SetBrushFromSoftTexture(row.Icon, false)
+        return true
+    end
 end
 function UI.ITM.load()                                           -- all row names, once per start
     local I = UI.ITM
@@ -4112,28 +4220,33 @@ function UI.ITM.load()                                           -- all row name
         n = tostring(n)
         if n ~= "None" and n ~= "" then
             local p = UI.pretty(n)
-            I.list[#I.list + 1] = { id = n, name = p, low = p:lower() }
+            local it = { id = n, name = p, low = p:lower() .. " " .. n:lower() }
+            I.list[#I.list + 1], I.info[n] = it, it
             I.has[n] = p
         end
     end
     table.sort(I.list, function(a, b) return a.low < b.low end)
+    I.ver = I.ver + 1
     log("items: %d names read", #I.list)
     return true
 end
-function UI.ITM.find()                                           -- every word has to be in the name; names that start with it first
+function UI.ITM.find()                                           -- every word has to be in the name or id; names that start with it first
     local I = UI.ITM
     local q = M.itemName:lower():gsub("%s+$", "")
-    if I.qDone == q and I.res then return I.res end
-    I.qDone, I.res, I.page = q, {}, 1
-    if q == "" then I.res = I.list or {}; return I.res end      -- nothing typed: the whole list
-    local first, rest = {}, {}
+    local key = q .. "|" .. I.ver .. "|" .. (I.onlyFav and S.itemFav or "-")
+    if I.key == key and I.res then return I.res end
+    if I.q ~= q or I.favWas ~= I.onlyFav then I.top = 0 end
+    I.key, I.q, I.favWas = key, q, I.onlyFav
+    local first, rest, words = {}, {}, {}
+    for w in q:gmatch("%S+") do words[#words + 1] = w end
     for _, it in ipairs(I.list or {}) do
-        local hit = true
-        for w in q:gmatch("%S+") do if not it.low:find(w, 1, true) then hit = false; break end end
+        local hit = not I.onlyFav or I.isFav(it.id)
+        for _, w in ipairs(words) do if hit and not it.low:find(w, 1, true) then hit = false end end
         if hit then local t = it.low:sub(1, #q) == q and first or rest; t[#t + 1] = it end
     end
-    for _, t in ipairs({ first, rest }) do for _, it in ipairs(t) do I.res[#I.res + 1] = it end end
-    return I.res
+    for _, it in ipairs(rest) do first[#first + 1] = it end
+    I.res = first
+    return first
 end
 function UI.ITM.favs()
     local L = {}
@@ -4145,7 +4258,7 @@ function UI.ITM.fav(id)
     local L, on = {}, not UI.ITM.isFav(id)
     for _, n in ipairs(UI.ITM.favs()) do if n ~= id then L[#L + 1] = n end end
     if on then
-        if #L >= 8 then toast("Favourites are full (8)"); return end
+        if #L >= 60 then toast("Favourites are full (60)"); return end
         L[#L + 1] = id
     end
     S.itemFav = table.concat(L, "|")
@@ -4163,6 +4276,13 @@ function UI.ITM.done(msg) UI.ITM.job = nil; UI.ITM.last = msg; toast(msg) end
 function UI.ITM.tick(pc, me, now)
     local I = UI.ITM
     local open = M.open and TABS[M.tab].id == "items"
+    if open then
+        I.names()
+        for d, k in pairs({ [-1] = "MouseScrollUp", [1] = "MouseScrollDown" }) do
+            local ok, on = pcall(function() return pc:WasInputKeyJustPressed({ KeyName = FName(k) }) end)
+            if ok and on == true then I.scroll(d); logOnce("itemwheel", "items: the mouse wheel reaches the menu") end
+        end
+    end
     if not open and not I.job then return end
     if now < I.next then return end
     I.next = now + 0.1
@@ -4172,7 +4292,6 @@ function UI.ITM.tick(pc, me, now)
             if I.job then I.done("Item list not found") end
             return
         end
-        I.qDone = nil
     end
     local J = I.job
     if not J then return end
@@ -4226,39 +4345,92 @@ function UI.ITM.text()
     if S.itemKick and not S.itemOk and not M.auth then return "The server closed the connection after the last item." end
     return I.last or string.format("%d items. One request gives one item or one stack, as in the game's list.", #I.list)
 end
-function UI.ITM.row(id, name)
-    return { label = name, active = UI.ITM.isFav(id), buttons = {
-        { label = UI.ITM.isFav(id) and "Unfav" or "Fav", w = 52, fn = function() UI.ITM.fav(id) end },
-        { label = "Give", w = 52, style = "solid", fn = function() UI.ITM.give(id) end } } }
-end
-function UI.ITM.cards()
+function UI.ITM.scroll(d) UI.ITM.top = UI.ITM.top + d end        -- in rows; drawing keeps it inside the list
+-- grid like the block picker of MCU: search, favourites only, tiles with the game's pictures, bar on the right, chosen item below
+function UI.ITM.draw(cx, cy, cw, ch, k, fs)
     local I = UI.ITM
+    local sfs = math.max(8, fs - 2)
     local res = I.find()
-    local pages = math.max(1, math.ceil(#res / I.ROWS))
-    I.page = clamp(I.page, 1, pages)
-    local search = { title = "SEARCH", items = {
-        M.fieldRow(function() return M.itemName end, "Type a name...", "Clear", function() M.itemName = "" end),
-        M.listRows(function()
-            local L = {}
-            for i = (I.page - 1) * I.ROWS + 1, math.min(#res, I.page * I.ROWS) do L[#L + 1] = I.row(res[i].id, res[i].name) end
-            return L
-        end, I.ROWS, I.list and "No item with this name" or "Reading the item list..."),
-    } }
-    if pages > 1 then
-        search.items[#search.items + 1] = { t = "text", text = string.format("Page %d of %d, %d items", I.page, pages, #res) }
-        search.items[#search.items + 1] = { t = "button", label = "Next page", fn = function() I.page = I.page % pages + 1 end }
-        search.items[#search.items + 1] = { t = "button", label = "Previous page", fn = function() I.page = (I.page - 2) % pages + 1 end }
+    -- top line
+    local bh, v = 32 * k, M.itemName
+    local fw = 320 * k
+    gRect(cx, cy, fw, bh, v ~= "" and T.green or T.cardEdge, 1, 2 * k)
+    gRect(cx + 1, cy + 1, fw - 2, bh - 2, T.field, 1, 2 * k)
+    gText(v ~= "" and (v .. ((math.floor(os.clock() * 2) % 2 == 0) and "_" or " ")) or "Type a name or id...", cx + 10 * k, cy + bh * 0.5, v ~= "" and T.text or T.off, fs, nil, nil, nil, fw - 20 * k)
+    M.drawButton({ id = "itclr", label = "Clear", fn = function() M.itemName = "" end }, cx + fw + 8 * k, cy, 76 * k, k, sfs)
+    local x, w = cx + fw + 92 * k, 150 * k
+    gCell(x, cy, w, bh, I.onlyFav, hov(x, cy, w, bh), k)
+    gText(string.format("Favourites (%d)", #I.favs()), x + w * 0.5, cy + bh * 0.5, I.onlyFav and T.green or T.dim, sfs, 0.5, 0.5, I.onlyFav, w - 10 * k)
+    hit(x, cy, w, bh, function() I.onlyFav = not I.onlyFav end)
+    gText(#res .. " items", cx + cw, cy + bh * 0.5, T.dim, sfs, 1, 0.5)
+    -- grid
+    local tile, panel = 64 * k, 100 * k
+    local gy = cy + bh + 10 * k
+    local cols = math.max(1, math.floor((cw - 18 * k) / tile))
+    local rows = math.max(1, math.floor((ch - (gy - cy) - panel - 24 * k) / tile))
+    local all = math.ceil(#res / cols)
+    local last = math.max(0, all - rows)
+    I.top = clamp(math.floor(I.top), 0, last)
+    I.rows = rows
+    local over
+    for i = 1, rows * cols do
+        local it = res[I.top * cols + i]
+        if not it then break end
+        local tx, ty = cx + ((i - 1) % cols) * tile, gy + math.floor((i - 1) / cols) * tile
+        local g, h = tile - 4 * k, hov(tx, ty, tile, tile)
+        if h then over = it end
+        gCell(tx, ty, g, g, I.sel == it.id, h, k)
+        if not UI.PIC.draw(it.id, tx + 5 * k, ty + 5 * k, g - 10 * k, I.icon(it.id)) then
+            gText(it.name, tx + g * 0.5, ty + g * 0.5, T.dim, math.max(7, fs - 5), 0.5, 0.5, nil, g - 4 * k)
+        end
+        if I.isFav(it.id) then gRect(tx + 2 * k, ty + g - 4 * k, g - 4 * k, 3 * k, T.warn, 1) end
+        hit(tx, ty, tile, tile, function() I.sel = it.id end)
     end
-    local give = { title = "AMOUNT", items = {
-        { t = "seg", k = "itemN", cols = 3, opts = { { 1, "1" }, { 10, "10" }, { 100, "100" } } },
-        { t = "text", text = I.text },
-    } }
-    if I.job then give.items[#give.items + 1] = { t = "button", label = "Stop", style = "danger", fn = function() if I.job then I.done(I.job.name .. ": stopped") end end } end
-    return { search, give, { title = "FAVOURITES", items = { M.listRows(function()
-        local L = {}
-        for _, n in ipairs(I.favs()) do L[#L + 1] = I.row(n, I.has and I.has[n] or UI.pretty(n)) end
-        return L
-    end, 8, "Press Fav next to an item") } } }
+    if #res == 0 then
+        gText(not I.list and "Reading the item list..." or v ~= "" and "No item with this name" or "No favourites yet: choose an item and press Favourite", cx, gy + 16 * k, T.dim, fs, nil, nil, nil, cw)
+    end
+    -- bar: a click jumps there
+    if last > 0 then
+        local gh, bx = rows * tile - 4 * k, cx + cw - 10 * k
+        local size = math.max(24 * k, gh * rows / all)
+        gRect(bx, gy, 8 * k, gh, T.field, 1, 2 * k)
+        gRect(bx, gy + (gh - size) * I.top / last, 8 * k, size, hov(bx - 6 * k, gy, 20 * k, gh) and T.green or T.ctrlHov, 1, 2 * k)
+        hit(bx - 6 * k, gy, 20 * k, gh, function() I.top = math.floor(clamp((Mouse.y - gy - size * 0.5) / math.max(1, gh - size), 0, 1) * last + 0.5) end)
+    end
+    local py = cy + ch - panel
+    gText(over and (over.name .. "   (" .. over.id .. ")") or "Click an item to choose it.  Page Up / Page Down or the bar on the right: scroll.  Enter: give.", cx, py - 13 * k, over and T.text or T.dim, sfs, nil, nil, nil, cw)
+    -- chosen item
+    gRect(cx, py, cw, panel, T.cardEdge, 1, 2 * k)
+    gRect(cx + 1, py + 1, cw - 2, panel - 2, T.card, 1, 2 * k)
+    local it = I.sel and I.info[I.sel]
+    local lx, lw = cx + 90 * k, cw - 90 * k - 330 * k
+    if it then
+        gCell(cx + 12 * k, py + 18 * k, 64 * k, 64 * k, false, false, k)
+        UI.PIC.draw("sel:" .. it.id, cx + 17 * k, py + 23 * k, 54 * k, I.icon(it.id))
+        gText(it.name, lx, py + 24 * k, T.text, fs + 1, 0, 0.5, true, lw)
+        local d = {}
+        if it.weight then d[#d + 1] = it.weight >= 1000 and string.format("%.1f kg", it.weight / 1000) or string.format("%d g", it.weight) end
+        if it.stack and it.stack > 1 then d[#d + 1] = string.format("stack of %d", it.stack) end
+        gText(table.concat(d, ",  "), lx, py + 43 * k, T.dim, sfs, 0, 0.5, nil, lw)
+    else gText("No item chosen", cx + 16 * k, py + 24 * k, T.dim, fs, 0, 0.5) end
+    for i, l in ipairs(UI.wrap(I.text(), sfs, it and lw or lw + 74 * k)) do
+        if i <= 2 then gText(l, it and lx or cx + 16 * k, py + (62 + (i - 1) * 17) * k, I.job and T.green or T.dim, sfs, 0, 0.5) end
+    end
+    local bx, bw = cx + cw - 316 * k, 96 * k
+    for i, n in ipairs({ 1, 10, 100 }) do
+        local ax = bx + (i - 1) * (bw + 8 * k)
+        gCell(ax, py + 14 * k, bw, 30 * k, S.itemN == n, hov(ax, py + 14 * k, bw, 30 * k), k)
+        gText(tostring(n), ax + bw * 0.5, py + 29 * k, S.itemN == n and T.green or T.dim, fs, 0.5, 0.5, S.itemN == n)
+        hit(ax, py + 14 * k, bw, 30 * k, function() S.itemN = n; saveSoon() end)
+    end
+    if it then
+        M.drawButton({ id = "itfav", label = I.isFav(it.id) and "Remove favourite" or "Favourite", fn = function() I.fav(it.id) end }, bx, py + 54 * k, 148 * k, k, sfs)
+    end
+    if I.job then
+        M.drawButton({ id = "itstop", label = "Stop", style = "danger", fn = function() if I.job then I.done(I.job.name .. ": stopped") end end }, bx + 156 * k, py + 54 * k, 148 * k, k, fs)
+    elseif it then
+        M.drawButton({ id = "itgive", label = "Give", style = "solid", fn = function() I.give(it.id) end }, bx + 156 * k, py + 54 * k, 148 * k, k, fs)
+    end
 end
 
 local function cardsFor(id)
@@ -4440,8 +4612,6 @@ local function cardsFor(id)
                 { t = "text", text = UI.FIX.text },
             } },
         }
-    elseif id == "items" then
-        return UI.ITM.cards()
     elseif id == "boost" then
         return {
             { title = "BONUSES (HOST / SOLO, TEST)", items = {
@@ -4658,10 +4828,6 @@ local function drawSlider(it, x, y, w, k, fs)
     end)
 end
 
-local function gCell(x, y, w, h, sel, hv, k, edgeCol)
-    gRect(x, y, w, h, sel and (edgeCol or T.green) or (hv and T.ctrlHov or T.cardEdge), 1, 2 * k)
-    gRect(x + 1, y + 1, w - 2, h - 2, sel and T.greenBg or (hv and T.ctrl or T.field), 1, 2 * k)
-end
 
 local function drawSeg(it, x, y, w, k, fs)
     local opts = type(it.opts) == "function" and it.opts() or it.opts
@@ -4862,7 +5028,7 @@ local function renderMenu(now)
     if not G.wx then G.wx, G.wy = 80, 80 end
     local tabId = TABS[M.tab].id
     local cards, wantH = nil, Hmax
-    if tabId ~= "keys" then
+    if tabId ~= "keys" and tabId ~= "items" then
         cards = cardsFor(tabId)
         local col = { 0, 0 }
         for _, c in ipairs(cards) do
@@ -4936,6 +5102,8 @@ local function renderMenu(now)
     local cw, ch = W - side - 44 * k, H - head - foot - 30 * k
     if tabId == "keys" then
         drawKeysTab(cx, cy, cw, ch, k, fs)
+    elseif tabId == "items" then
+        UI.ITM.draw(cx, cy, cw, ch, k, fs)
     else
         local gap = 14 * k
         local colW = (cw - gap) / 2
@@ -5141,12 +5309,13 @@ bind(KEYS.menu, function() if not M.capture then toggleMenu() end end)
 bind(KEYS.menuAlt, function() if not M.capture then toggleMenu() end end)
 bind("UP_ARROW", function() keyMove(-1) end)
 bind("DOWN_ARROW", function() keyMove(1) end)
-bind("PAGE_UP", function() keyMove(-5) end)
-bind("PAGE_DOWN", function() keyMove(5) end)
+bind("PAGE_UP", function() if M.open and TABS[M.tab].id == "items" then UI.ITM.scroll(-(UI.ITM.rows or 1)) else keyMove(-5) end end)
+bind("PAGE_DOWN", function() if M.open and TABS[M.tab].id == "items" then UI.ITM.scroll(UI.ITM.rows or 1) else keyMove(5) end end)
 bind("LEFT_ARROW", function() keyAdjust(-1) end)
 bind("RIGHT_ARROW", function() keyAdjust(1) end)
 bind("RETURN", function()
     local tid = M.open and TABS[M.tab].id
+    if tid == "items" and M.focus == 0 then if UI.ITM.sel then UI.ITM.give(UI.ITM.sel) end return end
     if (tid == "settings" and M.profName ~= "") or (tid == "nav" and M.markName ~= "") then typeChar("\n") else keyAdjust(0) end
 end)
 bind("LEFT_MOUSE_BUTTON", function() if M.open then M.click = true end end)
@@ -5366,6 +5535,7 @@ function UI.onMapChange(why)
     UI.allText, UI.bgBrush, UI.textKey, UI.canvasW, UI.mk, UI.measKey = {}, nil, nil, nil, nil, nil
     UI.labels, UI.dots, UI.marks, UI.mdots, UI.lines = {}, {}, {}, {}, {}
     GP.rects, GP.texts, GP.ri, GP.ti = {}, {}, 0, 0
+    UI.PIC.reset()
     G.built, G.shown, G.drag, G.hits = false, false, nil, {}
 end
 pcall(function()

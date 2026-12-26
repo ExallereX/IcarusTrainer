@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.11.0)
+# IcarusTrainer - features (0.12.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -15,7 +15,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Visuals | Ore miner: `mineOn` (off), `mineRange` (4.5 m, to the surface of the ore); pickaxe in the hand, `mineRate` hits per second (1) | all; works as a client | `ore miner:` |
 | Weapons | Durability of the item in the hand: `repairOn`, `repairAt` (80 %), key / button Repair now | host / solo (a server ignores a client) | `durability:`, `repair:` |
-| Items | Item list with search, `itemN` (1 / 10 / 100), favourites `itemFav` (up to 8, not part of a profile) | all; as a client untested, test item first | `items:` |
+| Items | Picture grid with search (name or id), favourites `itemFav` (up to 60, not part of a profile), `itemN` (1 / 10 / 100); Page Up / Down, Enter = give | all; the first time as a client a test item goes first | `items:`, `pictures:` |
 | Weapons | Unlimited ammo `ammoOn`, `gunSpeed`, `gunDmg`, `wallShot` | host / solo | `weapon:`, `ammo:`, `wall shot:` |
 | Bonuses | Orbital exchange: add Ren, Exotics, Stabilized Exotics, Legendary Biomass, Uranium Rods to your own Profile.json (max 1,000,000), two clicks, undo | all, own save | `currencies:` |
 | Combat | Attack timer: `atkTimer` (time in the name), `atkRing` (closing ring + countdown, screen edge when it is beside or behind you), 6 nearest creatures | all | `attack: montage`, `attack shown:` |

@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.12.0** tab Items rebuilt like the block picker of MCU: grid with the pictures and names of the game, search by name or id, favourites only, scroll bar, chosen item with weight and stack below, Enter gives. Item requests as a client confirmed in game with 0.11.0; the new grid is not run in the game yet.
 - **0.11.0** tab Items: the game's own item list with search, amount 1 / 10 / 100 and favourites; each request is `OnServer_AddItem` with the row of the item table. As a client one test item is sent first and the rest after 10 s. Free repair is host / solo only now: in the log of 26 Dec the server ignored every request of a client. Not run in the game yet.
 - **0.10.0** durability: keeps the item in the hand repaired (below 80 % by default) or repairs it with a button / key, for free, with the game's own request `Cheat_SetDurabilityOnFocusedItem`. Meant for host, solo and client; switches itself off if the server closes the connection right after a request. Not run in the game yet.
 - **0.9.2** unlimited ammo is host / solo only: tried as a client, the host keeps counting and shots beyond its count do no damage, so the client switch is gone.

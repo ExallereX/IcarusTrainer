@@ -51,7 +51,14 @@ local function widget(cls)
     w.children = {}
     -- UE 4.27 of this game: no OutlineSettings in the brush, draw types end at 3 (Image)
     w.Brush = setmetatable({ DrawAs = 3, TintColor = { SpecifiedColor = { R = 1, G = 1, B = 1, A = 1 } } },
-        { __index = function(_, k) error("FSlateBrush has no " .. tostring(k)) end })
+        { __index = function(_, k)
+            if k == "ResourceObject" then                          -- null object until the picture has been loaded (0.3 s)
+                if w.soft and E.t >= w.softAt + 0.3 and not E.noPics then return E.texture end
+                return E.null("Brush.ResourceObject")
+            end
+            error("FSlateBrush has no " .. tostring(k)) end })
+    w.SetBrushFromTexture = function(self, t, m) assert(t == nil and m == false); self.soft = nil end
+    w.SetBrushFromSoftTexture = function(self, t, m) assert(t.__soft, "no soft pointer"); assert(m == false); if E.picErr then error("no struct") end; E.picLoads = (E.picLoads or 0) + 1; self.soft, self.softAt = t.__soft, E.t end
     w.SetRenderTransformAngle = function(self, a) self.angle = a end
     w.SetBrush = function(self) assert(self.Brush.DrawAs == 3, "brush draw type " .. tostring(self.Brush.DrawAs)); self.brushSet = (self.brushSet or 0) + 1 end
     local function slot()
@@ -376,7 +383,15 @@ function E.setup()
     local tbl, names = "/Game/Mock/D_ItemTemplate.D_ItemTemplate", { "None", "Wood", "Stone_Pickaxe", "Iron_Pickaxe", "Pickaxe_Rack" }
     for i = 1, 30 do names[#names + 1] = "Metal_Part_" .. i end
     local rows = {}
-    for _, n in ipairs(names) do rows[n] = { __row = n } end
+    local stat, able = {}, {}
+    for i, n in ipairs(names) do
+        rows[n] = { __row = n, ItemStaticData = row(n .. "_S") }
+        stat[n .. "_S"] = { Itemable = row(n ~= "Pickaxe_Rack" and n .. "_I" or "None") }      -- one without name and picture
+        able[n .. "_I"] = { DisplayName = FText(n == "Wood" and "Oak Log" or (n:gsub("_", " "))), Icon = { __soft = n }, Weight = n == "Wood" and 1500 or 50, MaxStack = n == "Wood" and 100 or 1 }
+    end
+    E.texture = E.texture or U({}, "Texture2D")
+    local function asset(cls, path, data) return U({ GetFullName = function() return cls .. " " .. path end, FindRow = function(_, n) assert(type(n) == "string"); return data[n] end }, cls) end
+    E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able) }
     E.items = E.items or U({ GetFullName = function() return "ItemTemplateTable " .. tbl end, GetRowNames = function() E.itemReads = (E.itemReads or 0) + 1; return names end,
         FindRow = function(_, n) assert(type(n) == "string"); return rows[n] end }, "ItemTemplateTable")
     E.given = {}
@@ -497,12 +512,13 @@ end
 function StaticFindObject(p)
     if E.objects[p] then return E.objects[p] end
     if E.items and p == E.items:GetFullName():match("%s(.+)$") then return E.items end
+    for _, t in pairs(E.tables or {}) do if p == t:GetFullName():match("%s(.+)$") then return t end end
     if p:match("^/Script/UMG%.") then return U({ __path = p }, "Class") end
     return nil
 end
 E.searches = {}
 function FindAllOf(c) E.searches[#E.searches + 1] = { c, E.t }; return E.byClass[c] end
-function FindFirstOf(c) if c == "ItemTemplateTable" then return E.items end return E.byClass[c] and E.byClass[c][1] or nil end
+function FindFirstOf(c) if c == "ItemTemplateTable" then return E.items end if E.tables[c] then return E.tables[c] end return E.byClass[c] and E.byClass[c][1] or nil end
 
 Key = {}
 for _, k in ipairs({ "LEFT_MOUSE_BUTTON", "INS", "F8", "UP_ARROW", "DOWN_ARROW", "PAGE_UP", "PAGE_DOWN", "LEFT_ARROW",

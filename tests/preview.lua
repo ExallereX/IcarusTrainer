@@ -39,8 +39,10 @@ local function render(name)
             if s.align then x, y = x - s.size.X * s.align.X, y - s.size.Y * s.align.Y end
             local r = w.pill and math.min(s.size.X, s.size.Y) / 2 or (w.radius or 0)
             local tr = w.angle and string.format(' transform="rotate(%.2f %.1f %.1f)"', w.angle, x + s.size.X / 2, y + s.size.Y / 2) or ""
+            local fill = srgb(col)
+            if w.soft then local h = 0; for c in w.soft:gmatch(".") do h = (h * 31 + c:byte()) % 360 end; fill = "hsl(" .. h .. ",45%,45%)" end      -- stands for a picture
             parts[#parts + 1] = string.format('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" fill-opacity="%.3f"%s/>',
-                x, y, s.size.X, s.size.Y, r, srgb(col), col[4] or 1, tr)
+                x, y, s.size.X, s.size.Y, r, fill, col[4] or 1, tr)
         elseif w.text then
             local size = w.fontSize or 13
             local ax, ay = 0.5, 1.0
@@ -73,7 +75,7 @@ for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Pla
     io.write(string.format("menu-%s.svg%s\n", tab:lower():gsub(" ", "-"), o > 0 and ("  (" .. o .. " texts past the screen edge)") or ""))
 end
 ICT_TEST.S.itemFav = "Iron_Pickaxe|Wood"
-E.clickText("^Items$"); E.tick(5); E.type("metal"); E.tick(5); render("menu-items-search"); io.write("menu-items-search.svg\n")
+E.clickText("^Items$"); E.tick(100); ICT_TEST.UI.ITM.sel = "Wood"; E.tick(40); render("menu-items-search"); io.write("menu-items-search.svg\n")
 E.clickText("^Keybinds$"); E.tick(5)
 do local w = E.find("^No fog$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
 render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")

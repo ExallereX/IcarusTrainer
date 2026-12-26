@@ -124,7 +124,7 @@ for _, known in ipairs({ false, true }) do
     start()
     local S = ICT_TEST.S
     E.AUTH = false; S.itemOk, S.itemKick, S.itemN = known, false, 100
-    E.press("INS"); E.tick(5); E.clickText("^Items$"); E.tick(20); E.type("iron"); E.tick(5); E.clickText("^Give$"); E.tick(60)
+    E.press("INS"); E.tick(5); E.clickText("^Items$"); E.tick(20); E.type("iron"); E.tick(5); ICT_TEST.UI.ITM.sel = "Iron_Pickaxe"; E.tick(20); E.clickText("^Give$"); E.tick(60)
     check(#E.given > 0, "no item request")
     E.freeWorld(); E.hooks.loadmap(); untouched("world change while giving items")
     check(S.itemKick == not known, "items after a kick")
