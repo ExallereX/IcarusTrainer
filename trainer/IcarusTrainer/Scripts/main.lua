@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.6.2"
+local VERSION = "0.7.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -59,7 +59,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
-    mineOn = false, mineRange = 4.5, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
+    mineOn = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
@@ -2035,7 +2035,7 @@ function PM.mineTick(pc, me, now)
     local MN = PM.MN
     if not MN then MN = { skip = {}, next = 0, bad = 0, unpaid = 0, hits = 0, paid = 0, count = 0 }; PM.MN = MN; ESP.restart() end
     if now < MN.next then return end
-    MN.next = now + 0.2
+    MN.next = now + (MN.job and 0.04 or 0.2)
     MN.auth = hasAuth(me)
     if not MN.auth and MN.first and not S.mineHitOk and now - MN.first > 15 then
         S.mineHitOk, S.mineKick = true, false
@@ -2046,11 +2046,16 @@ function PM.mineTick(pc, me, now)
         local gone, n = PM.mineState(J.e.rock)
         local w = PM.mineWeight(me)
         local moved = gone or (n and n > (J.n or 0))
-        if now < J.at and not (moved and w > J.w) then return end
-        if now < J.min then return end
+        -- the next hit follows as soon as the server has confirmed this one, never faster than the slider;
+        -- the ore arrives a moment later, so the bags are compared over all hits, not per hit
+        if now < J.min or (now < J.at and not moved) then return end
         MN.job = nil
-        logOnce("mhit" .. MN.hits .. "/" .. tostring(MN.first), "ore miner: hit %d on %s at %.1f m: mined spheres %s -> %s, bags %d -> %d g%s", MN.hits, J.e.name, J.d / 100, tostring(J.n), tostring(n), J.w, w, gone and ", rock finished" or "")
-        if w > J.w then MN.paid, MN.unpaid = MN.paid + (w - J.w), 0 elseif moved then MN.unpaid = MN.unpaid + 1 end
+        logOnce("mhit" .. MN.hits .. "/" .. tostring(MN.first), "ore miner: hit %d on %s at %.1f m: mined spheres %s -> %s, bags %d -> %d g, after %.2f s%s", MN.hits, J.e.name, J.d / 100, tostring(J.n), tostring(n), J.w, w, now - J.t, gone and ", rock finished" or "")
+        if w > MN.w then MN.paid, MN.unpaid, MN.payAt = MN.paid + (w - MN.w), 0, now elseif moved then
+            if MN.unpaid == 0 then MN.payAt = now end
+            MN.unpaid = MN.unpaid + 1
+        end
+        MN.w = w
         if gone then
             MN.count, MN.bad = MN.count + 1, 0
             MN.skip[J.key] = now + 60
@@ -2059,7 +2064,7 @@ function PM.mineTick(pc, me, now)
             MN.bad, J.e.mineBad = MN.bad + 1, (J.e.mineBad or 0) + 1
             if J.e.mineBad >= 5 then MN.skip[J.key] = now + 60; J.e.mineBad = 0 end
         end
-        if MN.unpaid >= 6 then PM.mineOff("the ore goes away but nothing arrives in your bags"); return end
+        if MN.unpaid >= 6 and now - MN.payAt >= 2.5 then PM.mineOff("the ore goes away but nothing arrives in your bags"); return end
         if MN.bad >= 10 then PM.mineOff("the game does not react to the hits"); return end
     end
     local tool, why = PM.mineTool(me)
@@ -2092,7 +2097,8 @@ function PM.mineTick(pc, me, now)
     end)
     if not ok then log("ore miner: hit failed: %s", (tostring(err):gsub("%s*LUA Stack dump.*", ""):gsub("%s+", " "))); PM.mineOff("the hit could not be sent (see the log)"); return end
     MN.hits, MN.first, MN.sent = MN.hits + 1, MN.first or now, now
-    MN.job = { e = e, key = key, n = n, w = w, d = P.d, min = now + 1, at = now + (MN.auth and 1.2 or 2) }
+    MN.w, MN.payAt = MN.w or w, MN.payAt or now
+    MN.job = { e = e, key = key, n = n, w = w, d = P.d, t = now, min = now + 1 / clamp(S.mineRate, 0.5, 5), at = now + math.max(1 / clamp(S.mineRate, 0.5, 5), MN.auth and 1.2 or 2) }
 end
 -- world change right after the first hits as a client = most likely thrown out. No game call in here.
 function PM.mineLeave(now)
@@ -3602,6 +3608,7 @@ local function cardsFor(id)
             { title = "ORE MINER", items = {
                 { t = "toggle", k = "mineOn", label = "Mine ores near you (pickaxe)" },
                 { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
+                { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
                 { t = "text", text = PM.mineText },
             } },
             { title = "RANGE", items = {

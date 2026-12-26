@@ -13,7 +13,8 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
-- **0.6.2** ore miner: the hit is sent now. UE4SS 4.0.0 refused the mesh of the ore inside the hit ("Value must be UObject"), so the mesh reference comes from the trace result. Not run in the game yet.
+- **0.7.0** ore miner: slider "Hits per second" (0.5 - 5, default 1). Installer: menu 9 changes Ren, Exotics, Stabilized Exotics, Legendary Biomass and Uranium Rods in your own `Profile.json` while the game is closed, with a backup before every change and a restore option. Neither tried in the game yet.
+- **0.6.2** ore miner (works as a client, also for ore in the ground: user, 26 Dec): the hit is sent now. UE4SS 4.0.0 refused the mesh of the ore inside the hit ("Value must be UObject"), so the mesh reference comes from the trace result. Not run in the game yet.
 - **0.6.1** ore miner rebuilt: 0.6.0 deleted the ore without paying it out (tested in the game as a client). It now needs a pickaxe in the hand and sends one normal pickaxe hit per second to the surface of the ore, looked up through walls and ground. Stops by itself when ore disappears and nothing arrives in the bags. Not run in the game yet.
 - **0.6.0** ore miner (tab Visuals, off by default, can have a key): mines rocks of the types switched on in ORE TYPES within 4.5 m, also behind walls and in the ground, with the game's own request `Cheat_MineVoxels`. Host, solo and client. If the server closes the connection within 10 s of a request, it switches itself off. Not run in the game yet.
 - **0.5.2** attacks are shown in the world: a ring on the ground that closes in until the hit and a large countdown, red when the creature is after you, else orange. Attacks from beside or behind you appear at the screen edge (before, a creature off the screen was not read at all, and on the screen there were only a few letters at the end of its name). Switch in Combat. Not run in the game yet.

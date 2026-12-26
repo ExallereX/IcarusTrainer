@@ -27,6 +27,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - Aim assist targets `IcarusNPCGOAPCharacter` and worms (`IcarusPawn`, read by `ESP.READ.worm`), never players, tames or mounts (`IcarusMountCharacter`).
 - Ore miner (`PM.mineTick`): `InvokeHit(hit)` on the melee behaviour of the held pickaxe, surface point from `K2_LineTraceComponent` of the rock's own mesh. `Cheat_MineVoxels` works as a client (radius in metres) but deletes the ore without paying: never use it. Keep the stops (`unpaid`, `bad`) and `PM.mineLeave`.
 - UE4SS 4.0.0: a weak pointer field in a struct table (`FHitResult.Component`) accepts actors and its own FWeakObjectPtr values, but no other object. Take the weak pointer from a trace result.
+- Currencies are in the player's own save (`%LocalAppData%\Icarus\Saved\PlayerData\<SteamID>\Profile.json`, `MetaResources`). `installer/currency.go` edits only that list, only with the game closed, always after a backup. Never write that file from the running trainer.
 - Attacks are read for the nearest creatures in `ESP.attackScan`, on the screen or not; never tie it to the label loop. The ring shows time, the reach is not known.
 - Cards of a tab may need at most 850 units of height (`M.fullH`, tested). Reorder cards when one column gets too long.
 - Worms have no `Mesh`, capsule or `CurrentTarget`: body in `MainMesh`, target in `TargetActor`, level in `CurrentLevel`, mouth in `CritArea_Mouth`.

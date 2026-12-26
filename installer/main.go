@@ -459,6 +459,7 @@ func main() {
 		say("  " + cBold + "6" + cReset + "  Remove IcarusTrainer")
 		say("  " + cBold + "7" + cReset + "  Remove UE4SS (all mods)")
 		say("  " + cBold + "8" + cReset + "  Choose a different game folder")
+		say("  " + cBold + "9" + cReset + "  Currencies: Ren, exotics, biomass, uranium rods")
 		say("  " + cBold + "0" + cReset + "  Exit")
 		c := ask("\n  Choice: ")
 		say("")
@@ -479,6 +480,8 @@ func main() {
 			removeUE4SS()
 		case "8":
 			pickGameFolder()
+		case "9":
+			editCurrencies()
 		case "0", "q", "":
 			if c == "" {
 				continue

@@ -575,6 +575,17 @@ do
         check(i == 1 or h.t - E.mineAsk[i - 1].t >= 1, "faster than a pickaxe")
     end
     check(E.mineAsk[1].p.Z ~= E.mineAsk[4].p.Z or E.mineAsk[1].p.Y ~= E.mineAsk[4].p.Y, "always the same point")
+    -- slider: 4 hits a second, the ore arrives in the bags with a delay
+    do
+        local late = {}
+        E.mine = function(v) local m = v.VoxelState.MinedSpheres; m[#m + 1] = { Radius = 60 }; late[#late + 1] = E.t + 0.6 end
+        reset(true); S.mineRate = 4
+        for _ = 1, 200 do E.tick(1); while late[1] and E.t >= late[1] do table.remove(late, 1); bag.CurrentWeight = bag.CurrentWeight + 50 end end
+        check(S.mineOn and #E.mineAsk >= 25 and #E.mineAsk <= 41, "4 hits per second in 10 s: " .. #E.mineAsk)
+        for i = 2, #E.mineAsk do check(E.mineAsk[i].t - E.mineAsk[i - 1].t >= 0.249, "faster than the slider") end
+        E.mine = pay(0, 999); reset(true); E.tick(400); check(#E.mineAsk <= 13 and not S.mineOn, "fast and unpaid: " .. #E.mineAsk)
+        S.mineRate = 1
+    end
     -- surface further than 4.5 m, type off, mined already, no surface left
     E.mine = pay(200, 5); reset(true, 3400); E.tick(400); check(#E.mineAsk == 0, "too far away: " .. #E.mineAsk)
     S.ore_iron = false; reset(true); E.tick(400); check(#E.mineAsk == 0, "type is off"); S.ore_iron = true
