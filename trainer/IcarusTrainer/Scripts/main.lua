@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.16.0"
+local VERSION = "0.16.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -56,7 +56,7 @@ local S = {
     -- info
     infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSpeed = true, infoSize = 12, infoBg = 80,
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
-    mapOn = true, mapX = -1, mapY = -1, mapRange = 100, mapSize = 220, mapTurn = true, mapMarks = true,
+    mapOn = true, mapX = -1, mapY = -1, mapRange = 100, mapSize = 220, mapTurn = true, mapMarks = true, mapPlayers = true, mapAnimals = true, mapOres = true, mapOther = true,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
@@ -1147,10 +1147,19 @@ ESP.SRC = {
     { cls = "SkeletalItem",          every = 5,  read = "item",  on = { "espItem" }, range = "itemRange" },
     { cls = "IcarusCorpse",          every = 6,  read = "corpse",on = { "espCorpse" }, range = "itemRange" },
 }
+-- what the minimap shows. Players, animals and ores have their own switch there, whatever Visuals says; the rest needs both
+ESP.MAPKEY = { espPlayers = "mapPlayers", espCreature = "mapAnimals", espTame = "mapAnimals", espOre = "mapOres", espDeep = "mapOres", espExotic = "mapOres" }
+function ESP.onMap(setting)
+    if not S.mapOn then return false end
+    local k = ESP.MAPKEY[setting]
+    if k then return S[k] end
+    return S.mapOther and S[setting]
+end
 function ESP.wanted(src)
     for _, k in ipairs(src.on) do
         if k == "mineOn" then if S.mineOn and S.mineOre then return true end
-        elseif S[k] and (S.esp or S.mapOn or k == "cardOn" or k == "aimOn" or k == "wallShot") then return true end
+        elseif S[k] and (S.esp or k == "cardOn" or k == "aimOn" or k == "wallShot") then return true
+        elseif k:sub(1, 3) == "esp" and ESP.onMap(k) then return true end
     end
     return false
 end
@@ -1247,16 +1256,21 @@ function ESP.merge(pawn)
         for _, e in ipairs(s.out or {}) do if e.key ~= ESP.me and e.key ~= ESP.me2 then      -- yourself and the animal you ride
             e.d = vlen(e.x - mx, e.y - my, e.z - mz)
             if e.npc and e.d <= S.liveRange * 100 then npcs[#npcs + 1] = e end
-            if S[e.kind.setting] and (e.always or e.d <= S[e.kind.range] * 100)
+            local lab, dot = S.esp and S[e.kind.setting], ESP.onMap(e.kind.setting)
+            if (lab or dot) and (e.always or e.d <= S[e.kind.range] * 100)
                and not (e.ore and (e.kind.id == "ore" or e.kind.id == "deep") and not S["ore_" .. e.ore.id]) then
                 e.col = e.hunts and ESP.HUNT or (e.ore and e.ore.col) or e.kind.col
-                if S.esp then list[#list + 1] = e end
-                if S.mapOn then map[#map + 1] = e end            -- the minimap shows the same kinds, also with the labels off
+                if lab then list[#list + 1] = e end
+                if dot then map[#map + 1] = e end
             end
         end end
     end
     ESP.npcs = npcs
-    table.sort(map, function(p, q) return p.d < q.d end)
+    table.sort(map, function(p, q)                               -- players first: they never fall out of the dot limit
+        local a, b = p.kind.id == "player", q.kind.id == "player"
+        if a ~= b then return a end
+        return p.d < q.d
+    end)
     ESP.map = map
     table.sort(list, function(p, q)
         local a, b = p.kind.id == "player" or p.always or false, q.kind.id == "player" or q.always or false
@@ -4619,7 +4633,16 @@ end
 -- Minimap: you in the middle, a dot for everything the ESP knows (ESP.map), waypoints, N at the edge.
 -- North = -Y of the world, right = +X. Redrawn 15 times a second, at most 60 dots.
 HUD.MAPDOTS = 60
-function HUD.map(pawn)
+function HUD.mapLive(e, now)                                     -- where a player or creature is now, 5 times a second; false = gone
+    if not e.actor then return not e.gone end
+    if now < (e.mapAt or 0) then return true end
+    e.mapAt = now + 0.2
+    if not valid(e.actor) or UI.dying(e.actor) then e.actor, e.gone = nil, true; return false end
+    local x, y, z = actorLoc(e.actor)
+    if x then e.x, e.y, e.z = x, y, z + (e.lift or 0) end
+    return true
+end
+function HUD.map(pawn, now)
     HUD.begin("map")
     local x0, y0, z0 = nil, nil, nil
     if S.mapOn and Cam.ok then x0, y0, z0 = actorLoc(pawn) end
@@ -4649,13 +4672,20 @@ function HUD.map(pawn)
             HUD.rect(cx + sx - size * 0.5, cy + sy - size * 0.5, size, size, col, a)
             return true
         end
-        local n = 0
+        local n, plr = 0, {}
         for _, e in ipairs(ESP.map or {}) do
             if n >= HUD.MAPDOTS then break end
-            local live = e.npc or e.kind.id == "player"
-            if put(e.x, e.y, live and 7 or 5, e.col, math.abs(e.z - z0) > 1000 and 0.45 or 1, e.hunts or e.kind.id == "player" or e.always) then n = n + 1 end
+            local p = e.kind.id == "player"
+            if not (e.npc or p) or HUD.mapLive(e, now) then
+                if p then plr[#plr + 1] = e; n = n + 1
+                elseif put(e.x, e.y, e.npc and 7 or 5, e.col, math.abs(e.z - z0) > 1000 and 0.45 or 1, e.hunts or e.always) then n = n + 1 end
+            end
         end
         if S.mapMarks then for _, p in ipairs(WP.load()) do if p.world == WP.key then put(p.x, p.y, 8, T.green, 1, true) end end end
+        for _, e in ipairs(plr) do                               -- players: big, with a dark edge, on top of the rest
+            put(e.x, e.y, 15, T.winBg, 1, true)
+            put(e.x, e.y, 12, e.col, math.abs(e.z - z0) > 1000 and 0.6 or 1, true)
+        end
         if S.freecam then put(px, py, 7, T.white, 1, true) end
         local fx, fy = vy * ux - vx * uy, -(vx * ux + vy * uy)   -- your view: three small dots in front of you
         for i = 1, 3 do HUD.rect(cx + fx * i * 5 - 1, cy + fy * i * 5 - 1, 2, 2, T.white, 1) end
@@ -4678,7 +4708,7 @@ function HUD.tick(pc, pawn, now)
     if now >= (HUD.mapAt or 0) or HUD.drag then
         HUD.mapAt = now + 0.066
         if S.mapOn and S.mapMarks then WP.world(pc, now) end
-        UI.timed("map", HUD.map, pawn)
+        UI.timed("map", HUD.map, pawn, now)
     end
     if now >= (HUD.drawAt or 0) or HUD.drag or M.open then
         HUD.drawAt = now + 0.1
@@ -5222,11 +5252,15 @@ local function cardsFor(id)
             } },
             { title = "MINIMAP", items = {
                 { t = "toggle", k = "mapOn", label = "Show minimap" },
+                { t = "toggle", k = "mapPlayers", label = "Players (big dots)" },
+                { t = "toggle", k = "mapAnimals", label = "Animals" },
+                { t = "toggle", k = "mapOres", label = "Ores" },
+                { t = "toggle", k = "mapOther", label = "Other things switched on in Visuals" },
                 { t = "toggle", k = "mapTurn", label = "Turn with your view (off = north up)" },
                 { t = "toggle", k = "mapMarks", label = "Waypoints" },
                 { t = "slider", k = "mapRange", label = "Range", min = 25, max = 1000, step = 25, fmt = "%d m" },
                 { t = "slider", k = "mapSize", label = "Size", min = 140, max = 500, step = 10, fmt = "%d" },
-                { t = "text", text = "Shows the kinds and ore types switched on in Visuals. Faint = more than 10 m above or below you." },
+                { t = "text", text = "Ore types and ranges: tab Visuals. Faint = more than 10 m above or below you." },
             } },
             { title = "POSITION", items = {
                 { t = "text", text = "Menu open: click a panel, move, click to place." },
@@ -5469,7 +5503,7 @@ end
 
 local function setValue(k, v)
     S[k] = v
-    if k:sub(1, 3) == "esp" or k:find("Range$") or k == "mapOn" or k == "mineOre" then ESP.restart() elseif k:sub(1, 4) == "ore_" or k == "oreMax" then ESP.nextMerge = 0 end
+    if k:sub(1, 3) == "esp" or k:find("Range$") or k == "mineOre" or k == "mapOn" or k == "mapPlayers" or k == "mapAnimals" or k == "mapOres" or k == "mapOther" then ESP.restart() elseif k:sub(1, 4) == "ore_" or k == "oreMax" then ESP.nextMerge = 0 end
     saveSoon()
 end
 

@@ -1079,7 +1079,25 @@ do
     S.mapTurn = false; x, y = dot(5000, 0, "ore"); at("north up: +X is right", x, y, R / 2, 0)
     x, y = dot(0, -5000, "ore"); at("north up: -Y is up", x, y, 0, -R / 2)
     check(dot(20000, 0, "ore") == nil, "ore outside the range drawn"); x, y = dot(20000, 0, "creature", true); at("hunter at the edge", x, y, R, 0)
+    -- players are bigger than the rest, never dropped by the dot limit, and held at the edge
+    local function size() for _, w in ipairs(E.widgets) do local c = w.col; if w.vis == 3 and c and (c.R or c[1]) == 0.123 then return w.slotRef.size.X end end end
+    dot(5000, 0, "ore"); local so = size(); dot(5000, 0, "creature"); local sc = size(); x, y = dot(20000, 0, "player"); local sp = size()
+    check(sp >= 1.5 * so and sp >= 1.5 * sc, "player dot " .. sp .. ", ore " .. so .. ", creature " .. sc); at("player at the edge", x, y, R, 0)
     ESP.merge, ESP.map, S.mapTurn, E.camRot.Yaw = tick, keep, true, yaw
+    -- the switches work alone, whatever Visuals says
+    local function kinds() E.tick(300); local t = {}; for _, e in ipairs(ESP.map) do t[e.kind.id] = true end return t end
+    local vis = { "espPlayers", "espCreature", "espTame", "espOre", "espDeep", "espExotic" }
+    for _, k in ipairs(vis) do S[k] = false end
+    local t = kinds(); check(t.player and t.creature and t.ore, "map needs the switches of Visuals"); check(ESP.map[1].kind.id == "player", "players not first")
+    for _, e in ipairs(ESP.list) do check(not (e.kind.id == "player" or e.kind.id == "creature" or e.kind.id == "ore"), "label although switched off in Visuals") end
+    S.mapPlayers = false; t = kinds(); check(not t.player and t.creature and t.ore, "players off")
+    S.mapPlayers, S.mapAnimals = true, false; t = kinds(); check(t.player and not t.creature and not t.tame and t.ore, "animals off")
+    S.mapAnimals, S.mapOres = true, false; t = kinds(); check(t.creature and not t.ore and not t.deep and not t.exotic and t.cave, "ores off")
+    S.mapOres, S.mapOther = true, false; t = kinds(); check(t.ore and not t.cave and not t.ship, "other off"); S.mapOther = true
+    for _, k in ipairs(vis) do S[k] = true end
+    -- moves with the labels off
+    S.esp = false; E.tick(100); local b0 = E.wolf.loc; local w; for _, e in ipairs(ESP.map) do if e.name:find("Wolf") then w = e end end
+    ESP.merge = function() end; E.wolf.loc = E.vec(b0.X + 777, b0.Y, b0.Z); E.tick(6); check(w and near(w.x, b0.X + 777, 1), "creature stands still on the map"); E.wolf.loc = b0; ESP.merge = tick; S.esp = true; E.tick(100)
     S.mapOn = false; E.tick(8); check(not HUD.box.map and not E.shown():find("|N|"), "map stays"); S.mapOn = true
     -- labels off: the map goes on
     S.esp = false; E.tick(300); check(#ESP.map > 0 and #ESP.list == 0, "map needs the labels"); S.esp = true; E.tick(100)
