@@ -409,12 +409,15 @@ function E.setup()
     E.fxDef = { Food_Stew = { 0, 1, true }, Stackfood = { 0, 0, true }, Bleeding = { 1, 0, true }, Sheltered = { 0, 1, true }, Hidden_Debuff = { 1, 0, false }, Rain = { 2, 0, true } }
     E.fx, E.fxAsk, E.fxServer = {}, {}, true
     function E.addFx(rn, left, life)
-        local c = U({ DataRowHandleNew = { RowName = str(rn), DataTableName = str("D_ModifierStates") }, RemainingTime = left, ModifierLifetime = life or left, InitialEffectivenessModifier = 100 }, "ModifierStateComponent")
+        local c = U({ DataRowHandleNew = { userdata = true, RowName = str(rn), DataTableName = str("D_ModifierStates"), DataTablePtr = { weak = true } }, RemainingTime = left, ModifierLifetime = life or left, InitialEffectivenessModifier = 100 }, "ModifierStateComponent")
         c.rn = rn; E.fx[#E.fx + 1] = c; return c
     end
     function E.fxTick(dt) for i = #E.fx, 1, -1 do local c = E.fx[i]; if c.RemainingTime > 0 then c.RemainingTime = c.RemainingTime - dt; if c.RemainingTime <= 0 then table.remove(E.fx, i) end end end end
     E.proxy.Proxy_RemoveModifier = function(_, who, h) assert(who == me); local rn = h.RowName:ToString(); E.fxAsk[#E.fxAsk + 1] = "-" .. rn; if E.fxServer then for i = #E.fx, 1, -1 do if E.fx[i].rn == rn then table.remove(E.fx, i) end end end end
     E.proxy.Proxy_AddModifier = function(_, who, m)
+        -- UE4SS reads the wrong stack slot for a struct (userdata) inside a table: the game is gone
+        if m.Modifier.userdata then io.write("FAIL: NATIVE CRASH: struct userdata inside a table\n", debug.traceback(), "\n"); os.exit(1) end
+        assert(rawget(m.Modifier.DataTablePtr, "weak"))
         assert(who == me and m.ModifierLifetime > 0 and math.type(m.ModifierEffectiveness) == "integer")
         local rn = m.Modifier.RowName:ToString(); assert(m.Modifier.DataTableName:ToString() == "D_ModifierStates"); E.fxAsk[#E.fxAsk + 1] = "+" .. rn
         if not E.fxServer then return end

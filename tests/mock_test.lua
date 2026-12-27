@@ -1279,8 +1279,8 @@ do
     -- host: the clock stands still
     S.fxKeep = true; run(30); local st = has("Food_Stew"); check(st and st.RemainingTime > 52 and #E.fxAsk == 0, "host clock"); S.fxKeep = false; run(5); check(st.RemainingTime < 50.5, "clock does not go on after switching off")
     -- client: renewed near the end, once per run, for ever
-    E.AUTH = false; clean(); S.fxOk = false; S.fxKeep = true; E.addFx("Food_Stew", 100); E.addFx("Stackfood", 90); E.addFx("Sheltered", 20); E.addFx("Hidden_Debuff", 500)
-    run(300); check(has("Food_Stew") and has("Stackfood"), "effect ran out"); check(not has("Sheltered"), "short effect kept")
+    E.AUTH = false; clean(); S.fxOk = false; S.fxKeep = true; E.addFx("Food_Stew", 100); E.addFx("Stackfood", 90); E.addFx("Sheltered", 20); E.addFx("Hidden_Debuff", 500); E.fxDef.Wet = { 0, 1, true }; E.addFx("Wet", 120)
+    run(300); check(has("Food_Stew") and has("Stackfood"), "effect ran out"); check(not has("Sheltered") and not has("Wet"), "short effect or wetness kept")
     local a, b = 0, 0; for _, q in ipairs(E.fxAsk) do if q == "+Food_Stew" then a = a + 1 elseif q == "+Stackfood" then b = b + 1 else check(false, "asked for " .. q) end end
     check(a >= 3 and a <= 5 and b >= 3 and b <= 5, "requests: " .. a .. ", " .. b); check(S.fxOk, "client not counted as safe")
     local n = 0; for _, c in ipairs(E.fx) do if c.rn == "Stackfood" then n = n + 1 end end; check(n <= 2, "stacked up: " .. n)

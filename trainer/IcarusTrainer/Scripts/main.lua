@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.0"
+local VERSION = "0.19.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -5427,6 +5427,7 @@ function UI.FX.read(me)                                          -- what is on y
             if i then
                 local e = { c = c, rn = rn, i = i, left = tonumber(c.RemainingTime) or 0, life = tonumber(c.ModifierLifetime) or 0, eff = tonumber(c.InitialEffectivenessModifier) or 0 }
                 pcall(function() e.dt = c.DataRowHandleNew.DataTableName:ToString() end)
+                pcall(function() e.ptr = c.DataRowHandleNew.DataTablePtr end)      -- UE4SS hands out its own copy (table index), not the component's memory
                 L[#L + 1] = e
             end
         end
@@ -5455,9 +5456,10 @@ end
 function UI.FX.renew(me, m, now, e)                              -- e = the running effect, nil when it has just ended
     local F = UI.FX
     m.n, m.at, m.was = (m.n or 0) + 1, now + 4, m.left
-    local h = e and e.c.DataRowHandleNew or { RowName = FName(m.rn), DataTableName = FName(m.dt) }
+    logOnce("fxadd" .. m.rn .. tostring(e ~= nil), "effects: asking to renew %s (%s), %.0f s left, full time %.0f s, strength %d, merge %s", m.rn, m.i.name, m.left, m.life, m.eff, tostring(m.i.merge))
+    -- never put the component's own handle in here: a struct inside a table crashes UE4SS (27 Dec, 0.19.0), so it is built from its fields
+    local h = { DataTablePtr = m.ptr, RowName = FName(m.rn), DataTableName = FName(m.dt) }
     F.ask(function(px) px:Proxy_AddModifier(me, { Modifier = h, ModifierLifetime = m.life, ModifierEffectiveness = m.eff }) end, "renew", now)
-    logOnce("fxadd" .. m.rn .. tostring(e ~= nil), "effects: asked to renew %s (%s), %.0f s left, full time %.0f s, strength %d, merge %s", m.rn, m.i.name, m.left, m.life, m.eff, tostring(m.i.merge))
 end
 function UI.FX.tick(pc, me, now)
     local F = UI.FX
@@ -5476,9 +5478,9 @@ function UI.FX.tick(pc, me, now)
     for _, e in ipairs(L) do
         F.list[#F.list + 1] = { name = e.i.name, left = e.left, type = e.i.type }
         if e.i.vis and F.BAD[e.i.type] and (S.fxClean or F.once) then F.remove(me, e, now)
-        elseif e.i.vis and e.i.type == 0 and S.fxKeep and e.life >= 60 and e.left > 0 then
+        elseif e.i.vis and e.i.type == 0 and S.fxKeep and e.dt and e.life >= 60 and e.left > 0 and not e.rn:find("^Wet") then
             local m = F.mem[e.rn]
-            if not m or not seen[e.rn] and e.left > m.left + 5 and not m.at then m = { rn = e.rn, i = e.i, life = math.min(e.life, 36000), eff = e.eff, dt = e.dt }; F.mem[e.rn] = m end
+            if not m or not seen[e.rn] and e.left > m.left + 5 and not m.at then m = { rn = e.rn, i = e.i, life = math.min(e.life, 36000), eff = e.eff, dt = e.dt, ptr = e.ptr }; F.mem[e.rn] = m end
             if F.auth then                                       -- host: the clock itself
                 m.top = math.max(m.top or 0, e.left)
                 if e.left < m.top - 0.5 then
