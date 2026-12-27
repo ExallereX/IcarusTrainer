@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.16.1"
+local VERSION = "0.17.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -56,6 +56,8 @@ local S = {
     -- info
     infoOn = true, infoX = -1, infoY = -1, infoTemp = true, infoClock = true, infoBiome = true, infoSpeed = true, infoSize = 12, infoBg = 80,
     cardOn = true, cardX = -1, cardY = -1, cardAngle = 6,
+    keysOn = true, keysX = -1, keysY = -1, keysSize = 12, keysMenu = true,
+    chOn = false, chStyle = 1, chCol = 1, chSize = 8, chGap = 4, chThick = 2, chAlpha = 100, chEdge = true, chSights = true,
     mapOn = true, mapX = -1, mapY = -1, mapRange = 100, mapSize = 220, mapTurn = true, mapMarks = true, mapPlayers = true, mapAnimals = true, mapOres = true, mapOther = true,
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
@@ -87,6 +89,8 @@ local BINDABLE = {
     { id = "espItem",     name = "Items",               kind = "bool" },
     { id = "infoOn",      name = "Stats panel",         kind = "bool" },
     { id = "mapOn",       name = "Minimap",             kind = "bool" },
+    { id = "keysOn",      name = "Keybind panel",       kind = "bool" },
+    { id = "chOn",        name = "Crosshair",           kind = "bool" },
     { id = "freecam",     name = "Freecam",             kind = "bool" },
     { id = "fcTeleport",  name = "Teleport to freecam", kind = "action" },
     { id = "tpCross",     name = "Teleport to crosshair", kind = "action" },
@@ -1392,7 +1396,7 @@ function ESP.boneSet(mesh)
             for _, b in ipairs({ nm, p }) do if not used[b] then used[b] = true; list[#list + 1] = { name = b, f = FName(b) } end end
         end
     end
-    c = { segs = segs, bones = list }
+    c = { segs = segs, bones = list, names = names, parent = parent }
     ESP.boneSets[key] = c
     log("bones: %s has %d bones, %d drawn in %d lines", key, #names, #list, #segs)
     return c
@@ -3543,6 +3547,69 @@ function UI.AIM.miss(ray, p)
     local ox, oy, oz = ray.dx * t - x, ray.dy * t - y, ray.dz * t - z
     return string.format("bullet passes %.0f cm beside and %.0f cm %s the point%s", vlen(ox, oy, 0), math.abs(oz), oz >= 0 and "above" or "below", ray.cam and " (start = camera)" or "")
 end
+-- Middle of the head. The head bone sits at its back end and the game's crit zone is not in the middle either (user, 27 Dec).
+-- 1. the shape bullets hit: the body of the head bone in the mesh's PhysicsAsset  2. between head bone and face bones
+function UI.AIM.shape(mesh, set, cn)
+    if set.shape ~= nil then return set.shape end
+    set.shape = false                                            -- read once per mesh, also when it fails
+    local pa = UI.sub(mesh, "PhysicsAssetOverride") or UI.sub(mesh, "SkeletalMesh", "PhysicsAsset")
+    local best, bn
+    if pa then logOnce("physasset", "head middle: reading the first hit shape list") end      -- a crash right after this line = this read
+    for _, b in ipairs(pa and toList(pa.SkeletalBodySetups) or {}) do
+        local n
+        if valid(b) then pcall(function() n = b.BoneName:ToString() end) end
+        if n and n:lower():find("head", 1, true) and (not bn or n == set.head.name or (#n < #bn and bn ~= set.head.name)) then best, bn = b, n end
+    end
+    if best then
+        local X, Y, Z, V, num = 0, 0, 0, 0, 0
+        local function add(c, v)
+            local x, y, z = tonumber(c.X), tonumber(c.Y), tonumber(c.Z)
+            if x and y and z and v and v > 0 then X, Y, Z, V, num = X + x * v, Y + y * v, Z + z * v, V + v, num + 1 end
+        end
+        local function each(list, fn) pcall(function() for _, s in ipairs(toList(best.AggGeom[list])) do pcall(fn, s) end end) end
+        each("SphereElems", function(s) add(s.Center, 4.19 * s.Radius ^ 3) end)
+        each("SphylElems", function(s) add(s.Center, 3.14 * s.Radius ^ 2 * (s.Length + 1.33 * s.Radius)) end)
+        each("BoxElems", function(s) add(s.Center, s.X * s.Y * s.Z) end)
+        each("ConvexElems", function(s)
+            local a, b = s.ElemBox.Min, s.ElemBox.Max
+            add({ X = (a.X + b.X) / 2, Y = (a.Y + b.Y) / 2, Z = (a.Z + b.Z) / 2 }, (b.X - a.X) * (b.Y - a.Y) * (b.Z - a.Z) * 0.6)
+        end)
+        if V > 0 then
+            set.shape = { f = FName(bn), x = X / V, y = Y / V, z = Z / V }
+            log("head middle: %s from the hit shape of bone %s (%d parts), %.0f cm from the bone", cn, bn, num, vlen(set.shape.x, set.shape.y, set.shape.z))
+            return set.shape
+        end
+    end
+    local face = {}
+    for _, n in ipairs(set.names or {}) do
+        local l = n:lower()
+        if #face < 6 and (l:find("jaw") or l:find("nose") or l:find("mouth") or l:find("snout") or l:find("muzzle") or l:find("beak") or l:find("eye")) then
+            local p, guard = set.parent[n], 0
+            while p and p ~= set.head.name and guard < 12 do p = set.parent[p]; guard = guard + 1 end
+            if p == set.head.name then face[#face + 1] = FName(n) end
+        end
+    end
+    if #face > 0 then set.shape = { face = face } end
+    log("head middle: %s has no hit shape for the head, %s", cn, #face > 0 and "taken from " .. #face .. " face bones" or "the crit zone is used")
+    return set.shape
+end
+function UI.AIM.middle(mesh, set, cn)
+    local s = UI.AIM.shape(mesh, set, cn)
+    if not s then return nil end
+    local ok, x, y, z = pcall(function()
+        if s.face then
+            local h = mesh:GetSocketLocation(set.head.f)
+            local X, Y, Z = 0, 0, 0
+            for _, f in ipairs(s.face) do local l = mesh:GetSocketLocation(f); X, Y, Z = X + l.X, Y + l.Y, Z + l.Z end
+            return (h.X + X / #s.face) / 2, (h.Y + Y / #s.face) / 2, (h.Z + Z / #s.face) / 2
+        end
+        local l, k = mesh:GetSocketLocation(s.f), mesh:K2_GetComponentScale()
+        local f, r, u = axesOf(mesh:GetSocketRotation(s.f))
+        local a, b, c = s.x * k.X, s.y * k.Y, s.z * k.Z
+        return l.X + f[1] * a + r[1] * b + u[1] * c, l.Y + f[2] * a + r[2] * b + u[2] * c, l.Z + f[3] * a + r[3] * b + u[3] * c
+    end)
+    if ok and x and x == x then return x, y, z end
+end
 function UI.AIM.point(e, part)
     local a = e.actor
     part = part or S.aimPart
@@ -3556,7 +3623,7 @@ function UI.AIM.point(e, part)
     if part >= 2 then                                            -- 3 = "weak spot" of older settings files
         local c = UI.sub(a, ESP.weakNames(a, e.cn)[1] or "")
         local okc, lc = pcall(function() return c and c:K2_GetComponentLocation() end)
-        if okc and lc and lc.X then return lc.X, lc.Y, lc.Z end
+        if not (okc and lc and lc.X) then lc = nil end
         local mesh = UI.sub(a, e.mesh or "Mesh")
         local set = mesh and ESP.boneSet(mesh)
         if set and set.head == nil then
@@ -3566,6 +3633,21 @@ function UI.AIM.point(e, part)
                 if n:find("head", 1, true) and (not set.head or #b.name < #set.head.name) then set.head = b end
             end
         end
+        if set and set.head then
+            local mx, my, mz = UI.AIM.middle(mesh, set, e.cn)
+            if mx and lc then                                    -- stay inside the crit zone, else the hit does not count as a headshot
+                local r
+                pcall(function() r = tonumber(c:GetScaledSphereRadius()) end)
+                local d = vlen(mx - lc.X, my - lc.Y, mz - lc.Z)
+                logOnce("headmid" .. e.cn, "head middle: %s is %.0f cm from the middle of the crit zone (radius %s)", e.cn, d, r and string.format("%.0f", r) or "?")
+                if r and r > 0 and d > r * 0.8 then
+                    local q = r * 0.8 / d
+                    mx, my, mz = lc.X + (mx - lc.X) * q, lc.Y + (my - lc.Y) * q, lc.Z + (mz - lc.Z) * q
+                end
+            end
+            if mx then return mx, my, mz end
+        end
+        if lc then return lc.X, lc.Y, lc.Z end
         if set and set.head then
             local ok, l = pcall(function() return mesh:GetSocketLocation(set.head.f) end)
             if ok and l and l.X then return l.X, l.Y, l.Z end
@@ -3774,7 +3856,7 @@ local TABS = {
     { id = "style",    name = "ESP Style",  title = "Labels, text and boxes" },
     { id = "combat",   name = "Combat",     title = "Head, aim, attack timer and prediction" },
     { id = "weapon",   name = "Weapons",    title = "Ammo, bullets, recoil, bow, shot path and durability" },
-    { id = "info",     name = "Info",       title = "Stats with time left, creature card and minimap" },
+    { id = "info",     name = "Info",       title = "Stats, creature card, keys, crosshair and minimap" },
     { id = "player",   name = "Player",     title = "Survival, movement, reach and backpack" },
     { id = "items",    name = "Item spawn", title = "Give yourself items: search, amount and favourites" },
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
@@ -4511,6 +4593,10 @@ function HUD.place(id, w, h)
     if x < 0 or y < 0 then
         if id == "info" then x, y = 24, ch * 0.32
         elseif id == "map" then x, y = cw - w - 24, 24
+        elseif id == "keys" then                                 -- under the stats panel, wherever that is
+            local b = HUD.box and HUD.box.info
+            x, y = b and b[1] or 24, b and b[2] + b[4] + 14 or ch * 0.32
+            if b and y + h > ch then x, y = b[1] + b[3] + 14, b[2] end
         else x, y = cw - w - 24, math.max(ch * 0.32, S.mapOn and S.mapX < 0 and S.mapSize + 60 or 0) end
     end
     x, y = clamp(x, 0, math.max(0, cw - w)), clamp(y, 0, math.max(0, ch - h))
@@ -4568,6 +4654,71 @@ function HUD.panel(pawn)
             cy = cy + eh
         end
     elseif HUD.box then HUD.box.info = nil end
+    HUD.finish()
+end
+-- Keybind panel: every feature that has a key, with its state. As tall as the list, smaller when the screen is too low.
+function HUD.keyRows()
+    local L = {}
+    if S.keysMenu then L[1] = { "INSERT", "Menu", M.open } end
+    for _, f in ipairs(BINDABLE) do
+        if isBound(f.id) and not (f.host and not M.auth) then
+            local on
+            if f.kind == "bool" then on = S[f.id] and true or false
+            elseif f.kind ~= "action" then on = BIND.on[f.id] and true or false end
+            L[#L + 1] = { UI.keyLabel(S["key_" .. f.id]), f.name, on, f.kind == "held" or f.kind ~= "action" and S["kmode_" .. f.id] == 2 }
+        end
+    end
+    return L
+end
+function HUD.keys()
+    HUD.begin("keys")
+    local L = S.keysOn and HUD.keyRows() or {}
+    if #L > 0 then
+        local ch = (Cam.h or 1080) / (Cam.scale or 1)
+        local fs = math.max(6, math.min(S.keysSize, math.floor((ch - 20) / (#L * 20 + 14) * 12)))
+        local k = fs / 12
+        local kw, nw = 0, 0
+        for _, r in ipairs(L) do
+            r[2] = r[2] .. (r[4] and " (hold)" or "")
+            kw, nw = math.max(kw, UI.textW(r[1], fs, true)), math.max(nw, UI.textW(r[2], fs))
+        end
+        local w, h = kw + nw + 62 * k, #L * 20 * k + 14 * k
+        local x, y = HUD.place("keys", w, h)
+        HUD.frame("keys", x, y, w, h, k)
+        for i, r in ipairs(L) do
+            local cy = y + 8 * k + (i - 0.5) * 20 * k
+            HUD.rect(x + 8 * k, cy - 8 * k, kw + 12 * k, 16 * k, T.ctrl, 1)
+            HUD.text(r[1], x + 14 * k + kw * 0.5, cy, r[3] and T.green or T.text, fs, 0.5, true)
+            HUD.text(r[2], x + kw + 28 * k, cy, r[3] and T.text or T.dim, fs, 0)
+            HUD.rect(x + w - 16 * k, cy - 3 * k, r[3] ~= nil and 6 * k or 0, 6 * k, r[3] and T.green or T.off, 1)      -- no dot: a key that does one thing
+        end
+    elseif HUD.box then HUD.box.keys = nil end
+    HUD.finish()
+end
+-- Crosshair in the middle of the screen, laid out in whole screen pixels so that it stays sharp and even
+HUD.CHCOL = { { 1, 1, 1 }, { 0, 1, 0.1 }, { 1, 0.02, 0.02 }, { 0, 0.9, 1 }, { 1, 0.85, 0 }, { 1, 0.05, 0.7 } }
+function HUD.cross(pawn)
+    HUD.begin("cross")
+    local ads = false
+    if S.chOn and S.chSights then pcall(function() ads = UI.yes(pawn.bIsAiming) end) end
+    if S.chOn and not ads then
+        local sc = Cam.scale or 1
+        local function px(v) return math.floor(v * sc + 0.5) end
+        local cx, cy = math.floor((Cam.w or 1920) / 2), math.floor((Cam.h or 1080) / 2)
+        local t, len, gap = math.max(1, px(S.chThick)), math.max(1, px(S.chSize)), px(S.chGap)
+        local x0, y0, R = cx - t // 2, cy - t // 2, {}
+        if S.chStyle ~= 2 then
+            R[1], R[2] = { x0 - gap - len, y0, len, t }, { x0 + t + gap, y0, len, t }
+            R[3], R[4] = { x0, y0 - gap - len, t, len }, { x0, y0 + t + gap, t, len }
+        end
+        if S.chStyle ~= 1 then
+            local d = S.chStyle == 2 and t * 2 or t
+            R[#R + 1] = { cx - d // 2, cy - d // 2, d, d }
+        end
+        local a = S.chAlpha / 100
+        if S.chEdge then for _, r in ipairs(R) do HUD.rect((r[1] - 1) / sc, (r[2] - 1) / sc, (r[3] + 2) / sc, (r[4] + 2) / sc, { 0, 0, 0 }, a * 0.75) end end
+        for _, r in ipairs(R) do HUD.rect(r[1] / sc, r[2] / sc, r[3] / sc, r[4] / sc, HUD.CHCOL[S.chCol] or HUD.CHCOL[1], a) end
+    end
     HUD.finish()
 end
 -- creature nearest to the crosshair inside S.cardAngle degrees, read directly 5 times a second
@@ -4714,6 +4865,8 @@ function HUD.tick(pc, pawn, now)
         HUD.drawAt = now + 0.1
         HUD.panel(pawn)
         HUD.creature()
+        HUD.keys()
+        HUD.cross(pawn)
     end
 end
 -- click while the menu is open: pick a panel up / put it down
@@ -5250,6 +5403,23 @@ local function cardsFor(id)
                 { t = "toggle", k = "cardOn", label = "Show card for the creature you look at" },
                 { t = "slider", k = "cardAngle", label = "Aim tolerance", min = 1, max = 20, step = 1, fmt = "%d deg" },
             } },
+            { title = "KEYBIND PANEL", items = {
+                { t = "toggle", k = "keysOn", label = "Show the keys in use" },
+                { t = "toggle", k = "keysMenu", label = "Also show the menu key" },
+                { t = "slider", k = "keysSize", label = "Size", min = 7, max = 26, step = 1, fmt = "%d" },
+                { t = "text", text = "Lists every feature with a key. Keys are set in tab Keybinds." },
+            } },
+            { title = "CROSSHAIR", items = {
+                { t = "toggle", k = "chOn", label = "Show crosshair" },
+                { t = "seg", k = "chStyle", cols = 3, opts = { { 1, "Cross" }, { 2, "Dot" }, { 3, "Both" } } },
+                { t = "seg", k = "chCol", label = "Colour", cols = 3, opts = { { 1, "White" }, { 2, "Green" }, { 3, "Red" }, { 4, "Cyan" }, { 5, "Yellow" }, { 6, "Pink" } } },
+                { t = "slider", k = "chSize", label = "Length", min = 2, max = 40, step = 1, fmt = "%d" },
+                { t = "slider", k = "chGap", label = "Gap", min = 0, max = 30, step = 1, fmt = "%d" },
+                { t = "slider", k = "chThick", label = "Thickness", min = 1, max = 8, step = 1, fmt = "%d" },
+                { t = "slider", k = "chAlpha", label = "Strength", min = 10, max = 100, step = 5, fmt = "%d%%" },
+                { t = "toggle", k = "chEdge", label = "Dark edge" },
+                { t = "toggle", k = "chSights", label = "Hide while aiming with the sights" },
+            } },
             { title = "MINIMAP", items = {
                 { t = "toggle", k = "mapOn", label = "Show minimap" },
                 { t = "toggle", k = "mapPlayers", label = "Players (big dots)" },
@@ -5265,7 +5435,7 @@ local function cardsFor(id)
             { title = "POSITION", items = {
                 { t = "text", text = "Menu open: click a panel, move, click to place." },
                 { t = "button", label = "Reset positions", fn = function()
-                    S.infoX, S.infoY, S.cardX, S.cardY, S.mapX, S.mapY = -1, -1, -1, -1, -1, -1; saveSoon(); toast("Panels back in place") end },
+                    S.infoX, S.infoY, S.cardX, S.cardY, S.mapX, S.mapY, S.keysX, S.keysY = -1, -1, -1, -1, -1, -1, -1, -1; saveSoon(); toast("Panels back in place") end },
             } },
         }
     elseif id == "player" then
@@ -5678,6 +5848,7 @@ local function keyLabel(name)
 end
 M.keyLabel = keyLabel
 
+UI.keyLabel = keyLabel
 local function bindStateText(f)
     if f.kind == "bool" then return S[f.id] and "ON" or "OFF", S[f.id] end
     if f.kind == "action" then return "press", false end

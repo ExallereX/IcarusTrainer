@@ -67,6 +67,8 @@ end
 
 ICT_TEST.S.profile, ICT_TEST.S.profiles = "Default", "Default|Cave run|Cave run with bow 1234"
 E.AUTH = os.getenv("CLIENT") ~= "1"; E.tick(5)
+do local S = ICT_TEST.S; S.key_mineOn, S.mineOn, S.key_tpCross, S.key_freecam, S.key_noFog, S.kmode_noFog, S.chOn, S.chStyle, S.chCol = "F7", true, "F9", "F10", "XBUTTON_TWO", 2, true, 3, 2 end
+E.tick(5)
 render("esp-view")
 E.press("INS"); E.tick(3)
 for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Item spawn", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
@@ -77,5 +79,5 @@ end
 ICT_TEST.S.itemFav = "Iron_Pickaxe|Wood"
 E.clickText("^Item spawn$"); E.tick(100); ICT_TEST.UI.ITM.sel = "Wood"; E.tick(40); render("menu-items-search"); io.write("menu-items-search.svg\n")
 E.clickText("^Keybinds$"); E.tick(5)
-do local w = E.find("^No fog$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
+do local w = E.find("^Fullbright$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
 render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")

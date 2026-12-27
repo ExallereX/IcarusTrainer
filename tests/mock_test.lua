@@ -1032,6 +1032,7 @@ end
 do
     local S = T.S
     local function cell(row) local w = assert(E.find("^" .. row .. "$"), row); E.click(w.slotRef.pos.X + 270 * S.menuSize / 13, w.slotRef.pos.Y); E.tick(3) end
+    S.keysOn = false; E.tick(5)                                  -- its rows have the same names as the table
     menu("Keybinds")
     cell("No fog"); check(E.find("^Wheel up$") and E.find("^Shift left$"), "key list missing")
     E.press("OEM_FIVE"); E.tick(3); check(S.key_noFog == "OEM_FIVE", "symbol key: " .. S.key_noFog)
@@ -1115,6 +1116,65 @@ do
     -- toast of the miner
     S.key_mineOn, S.kmode_mineOn, S.mineOn = "F6", 1, false
     E.press("F6"); E.tick(2); check(E.shown():find("Auto miner enabled"), "toast on"); E.press("F6"); E.tick(2); check(E.shown():find("Auto miner disabled"), "toast off"); S.key_mineOn = ""
+end
+
+-- middle of the head, keybind panel, crosshair ----------------------------------
+do
+    local S, HUD, ESP, AIM = T.S, T.HUD, T.ESP, T.UI.AIM
+    S.keysOn = true; E.tick(120)
+    local w, e = E.wolf, nil
+    for _, n in ipairs(ESP.npcs) do if n.actor == w or n.key == w:GetAddress() then e = n end end
+    check(e, "no wolf in the list")
+    local mesh, lc = w.Mesh, w.CriticalArea_Head:K2_GetComponentLocation()
+    local function at(what, X, Y, Z) local x, y, z = AIM.point(e, 2); check(near(x, X, 0.5) and near(y, Y, 0.5) and near(z, Z, 0.5), string.format("%s: %.1f %.1f %.1f, expected %.1f %.1f %.1f", what, x, y, z, X, Y, Z)) end
+    local function again() ESP.boneSets = {}; for _ = 1, 3 do E.tick(1); AIM.point(e, 2) end end
+    again(); at("no hit shape: middle of the crit zone", lc.X, lc.Y, lc.Z)
+    -- the head bone sits 10 cm behind the middle of the crit zone, the hit shape 16 cm in front of the bone, bone turned by 90 degrees
+    local sock = mesh.GetSocketLocation
+    mesh.GetSocketLocation = function(m, n) if n:ToString() == "head" then return E.vec(lc.X, lc.Y - 10, lc.Z) end return sock(m, n) end
+    mesh.GetSocketRotation = function() return { Pitch = 0, Yaw = 90, Roll = 0 } end
+    mesh.K2_GetComponentScale = function() return E.vec(2, 2, 2) end
+    local function body(bone, geom) return E.U({ BoneName = E.str(bone), AggGeom = setmetatable(geom, { __index = function() return E.arr({}) end }) }, "SkeletalBodySetup") end
+    local neck = body("neck", { SphereElems = E.arr({ { Center = E.vec(99, 99, 99), Radius = 50 } }) })
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ neck, body("head", { SphylElems = E.arr({ { Center = E.vec(8, 0, 3), Radius = 10, Length = 12 } }) }) }) }, "PhysicsAsset")
+    again(); at("middle of the hit shape", lc.X, lc.Y + 6, lc.Z + 6)
+    check(E.logHas("head middle: BP_NPC_Wolf_Character_C from the hit shape of bone head"), "log")
+    -- two parts: the bigger one counts more; a far shape stays inside the crit zone (radius 25)
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ { Center = E.vec(4, 0, 0), X = 10, Y = 10, Z = 30 }, { Center = E.vec(8, 0, 0), X = 10, Y = 10, Z = 10 } }) }) }) }, "PhysicsAsset")
+    again(); at("two boxes", lc.X, lc.Y, lc.Z)
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { ConvexElems = E.arr({ { ElemBox = { Min = E.vec(50, -5, -5), Max = E.vec(60, 5, 5) } } }) }) }) }, "PhysicsAsset")
+    again(); at("kept in the crit zone", lc.X, lc.Y + 20, lc.Z)
+    -- aim with the smoothing off ends exactly there
+    mesh.SkeletalMesh.PhysicsAsset = E.null("PhysicsAsset"); mesh.GetSocketLocation = sock; again(); at("empty physics asset", lc.X, lc.Y, lc.Z)
+
+    -- keybind panel
+    for k in pairs(S) do if k:sub(1, 4) == "key_" then S[k] = "" end end
+    S.keysMenu = false; E.tick(5); check(not HUD.box.keys, "panel without keys"); S.keysMenu = true
+    S.key_esp, S.key_noFog, S.kmode_noFog, S.noFog, S.key_tpCross = "F6", "F7", 2, false, "F9"
+    E.tick(5); local sh = E.shown(); check(sh:find("INSERT") and sh:find("F6|ESP") and sh:find("F7|No fog %(hold%)") and sh:find("F9|Teleport to crosshair"), "rows: " .. sh)
+    check(not sh:find("Fullbright"), "feature without a key listed")
+    local b4 = HUD.box.keys; S.key_fullbright = "F10"; E.tick(5); local b5 = HUD.box.keys; check(near(b5[4] - b4[4], 20, 0.1), "height does not follow the list")
+    S.keysSize = 24; E.tick(5); local big = HUD.box.keys; check(big[3] > b5[3] * 1.8 and near(big[4], b5[4] * 2, 1), "size slider")
+    check(big[1] >= 0 and big[1] + big[3] <= 1920 and big[2] >= 0 and big[2] + big[4] <= 1080, "panel off the screen")
+    local n = 0; for _, id in ipairs({ "espCreature", "espOre", "espItem", "infoOn", "mapOn", "keysOn", "chOn", "freecam", "fcTeleport", "tpBack", "addMark", "keepStamina", "keepOxygen", "speed", "jump", "timeScale", "worldSpeed", "npcBones", "shotPath", "aimOn", "aim", "reach", "noOver", "noWait", "ammoOn", "wallShot", "mineOn", "mineOre", "mineTree", "mineCorpse", "repairOn", "repairNow", "sortInv" }) do S["key_" .. id] = "OEM_FIVE"; n = n + 1 end
+    S.keysSize = 26; E.tick(5); local all = HUD.box.keys; check(all[4] <= 1080 and all[2] >= 0 and all[2] + all[4] <= 1080.5, "long list leaves the screen: " .. all[4])
+    S.keysOn = false; E.tick(5); check(not HUD.box.keys and not E.shown():find("INSERT"), "panel stays")
+    for k in pairs(S) do if k:sub(1, 4) == "key_" then S[k] = "" end end
+    S.key_esp, S.key_aim, S.kmode_noFog, S.keysSize = "F6", "XBUTTON_ONE", 1, 12
+
+    -- crosshair: even around the middle of the screen, in whole pixels
+    local function parts() local r = {}; for _, q in ipairs(T.UI.hud.cross.r) do if q.shown then local s = q.slot; r[#r + 1] = { s.pos.X, s.pos.Y, s.size.X, s.size.Y } end end return r end
+    S.chOn = false; E.tick(5); check(#parts() == 0, "crosshair although off")
+    S.chOn, S.chEdge = true, false
+    for _, c in ipairs({ { 1, 4 }, { 2, 1 }, { 3, 5 } }) do for t = 1, 4 do
+        S.chStyle, S.chThick = c[1], t; E.tick(5); local r = parts(); check(#r == c[2], "style " .. c[1] .. ": " .. #r .. " parts")
+        local x1, y1, x2, y2 = 1e9, 1e9, -1e9, -1e9
+        for _, q in ipairs(r) do x1, y1, x2, y2 = math.min(x1, q[1]), math.min(y1, q[2]), math.max(x2, q[1] + q[3]), math.max(y2, q[2] + q[4]); check(q[1] % 1 == 0 and q[2] % 1 == 0, "half pixels") end
+        check(math.abs((x1 + x2) / 2 - 960) <= 0.5 and math.abs((y1 + y2) / 2 - 540) <= 0.5, "not in the middle: " .. (x1 + x2) / 2 .. "," .. (y1 + y2) / 2)
+    end end
+    S.chEdge = true; E.tick(5); check(#parts() == 10, "dark edge")
+    E.me.bIsAiming = true; E.tick(5); check(#parts() == 0, "stays with the sights"); S.chSights = false; E.tick(5); check(#parts() == 10, "switch for the sights")
+    E.me.bIsAiming = false; S.chSights, S.chOn, S.chStyle, S.chThick, S.keysOn = true, false, 1, 2, true; E.tick(5)
 end
 
 -- panel background ------------------------------------------------------------
