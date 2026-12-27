@@ -141,6 +141,16 @@ for _, c in ipairs({ { "mineTree", "axe", false }, { "mineCorpse", "knife", fals
     check(S.mineOn == c[3] and S.chopKick == not c[3], c[1] .. " after a kick: " .. tostring(S[c[1]]))
 end
 
+-- effects as a client: thrown out right after a request -> both switches go off
+for _, known in ipairs({ false, true }) do
+    start()
+    local S = ICT_TEST.S
+    E.AUTH = false; S.fxOk, S.fxKick, S.fxClean, S.fxKeep = known, false, true, true; E.addFx("Bleeding", 100); E.addFx("Food_Stew", 100)
+    E.tick(60); check(#E.fxAsk > 0, "effects did not ask")
+    E.freeWorld(); E.hooks.loadmap(); untouched("world change with effects")
+    check(S.fxClean == known and S.fxKeep == known and S.fxKick == not known, "effects after a kick")
+end
+
 -- ore miner as a client: thrown out right after a request -> off, and it stays off
 for _, known in ipairs({ false, true }) do
     start()

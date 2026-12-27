@@ -134,7 +134,7 @@ E.tick(10)
 check(E.mv.MaxWalkSpeed == 800 and E.mv.JumpZVelocity == 630 and E.me.InteractionTraceDistance == 900 and E.me.CustomTimeDilation == 2, "multipliers")
 E.mv.MaxWalkSpeed = 300; E.tick(10)                      -- the game sets a new base (weight)
 check(E.mv.MaxWalkSpeed == 600, "game change not taken as the new base: " .. E.mv.MaxWalkSpeed)
-E.clickText("^Weight$"); E.clickText("^Sort backpack$"); E.tick(3)
+T.M.scrollTo(9999); E.tick(3); E.clickText("^Weight$"); E.clickText("^Sort backpack$"); E.tick(3)
 check(E.proxy.sorted and E.proxy.sorted[1] == E.me.BackpackInventory and E.proxy.sorted[2] == 1, "sort request")
 -- client: back to the game's values, nothing written, reach stays
 E.AUTH = false; E.tick(10)
@@ -795,9 +795,19 @@ do
         menu("Player"); T.M.scrollTo(9999); E.tick(5); check(not E.shown():find("best knife") and not E.shown():find("Best knife"), "knife button still there"); close()
         off(); S.mineCorpse = false; E.inHand = nil
     end
+    -- one range for all: corpses beyond 3.5 m are tried; when the server does not react, back to 3.5 m
+    do
+        local PM, U = T.PM, T.UI.CHOP
+        S.mineOn, S.mineCorpse, S.mineRange, E.inHand = true, true, 6, knife; U.single = nil; PM.far, PM.farBad = {}, nil
+        local function setup(x) local c = corpse("BP_Deer_Corpse_C", E.me.loc.X + x, 5000); E.byClass.BP_GOAP_Corpse_C = { c }; asked = {}; E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty }; if self.look.far then return end; if ty == 2 then self.look.HasBeenSkinned = 1 else self.look.IsSkeleton = 1 end end; return c end
+        local c = setup(560); E.tick(60); check(c.HasBeenSkinned == 1, "not skinned from 5 m"); check(PM.far.skin == true, "works from far")
+        PM.far = {}; c = setup(560); c.far = true; E.tick(300); check(#asked == 1 and PM.far.skin == false, "far try: " .. #asked); check(not U.single, "distance taken for something else")
+        E.tick(200); check(#asked == 1, "goes on from too far"); c.far = nil; local l = E.me.loc; E.me.loc = E.vec(l.X + 300, l.Y, l.Z); E.tick(80); check(c.HasBeenSkinned == 1, "not skinned from close up"); E.me.loc = l
+        PM.far, PM.farBad = {}, nil; S.mineRange = 4.5; off(); S.mineCorpse = false; E.byClass.BP_GOAP_Corpse_C = {}
+    end
     -- an axe does not mine ore, and the three switches are in the menu
     off(); E.byClass.BP_GOAP_Corpse_C = {}; E.me.loc = E.vec(3700, 1000, 0); E.inHand = axe; E.iron.VoxelState.bIsFullyMined = 0; S.mineOn = true; E.tick(200); check(#log == 0, "ore hit with an axe"); off()
-    menu("Visuals"); E.tick(5); check(not E.shown():find("Mine ores"), "miner still in Visuals"); close(); menu("Player"); E.tick(5); local sh = E.shown(); check(sh:find("Auto miner") and sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
+    menu("Visuals"); E.tick(5); check(not E.shown():find("Mine ores"), "miner still in Visuals"); close(); menu("Player"); E.tick(5); T.M.scrollTo(400); E.tick(5); local sh = E.shown(); check(sh:find("Auto miner") and sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
     kslo.GetComponentBounds = gcb; E.chop = nil; 
     E.byClass.TreeBase, E.byClass.BP_StaticItem_TreePrimitive_C, E.byClass.BP_GOAP_Corpse_C = nil, nil, nil; E.me.loc, E.inHand, E.AUTH = me0, hand, auth; E.tick(20)
 end
@@ -1207,6 +1217,13 @@ do
         e.d = 1900; near2("a bit closer: stays on the body", sp.X, sp.Y + 6, sp.Z); e.d = 1500; near2("15 m: head", lc.X, lc.Y, lc.Z); e.d = 1900; near2("19 m from the head: stays", lc.X, lc.Y, lc.Z)
         e.d = 3300; S.aimAuto = false; near2("switch off", lc.X, lc.Y, lc.Z); S.aimAuto = true
         S.aimPart = 1; near2("body", sp.X, sp.Y + 6, sp.Z)
+        -- a Moa: body at once; another animal after two bullets through the head without damage
+        S.aimPart, AIM.onBody, deg, e.d = 2, nil, 0, 1200; near2("head again", lc.X, lc.Y, lc.Z)
+        local cn = e.cn; e.cn = "BP_NPC_Moa_Character_C"; near2("Moa: body", sp.X, sp.Y + 6, sp.Z); e.cn = cn
+        local shot = { cn = cn, rad = 17, hp = 440, p = { 1000, 0, 0 }, ray = { x = 0, y = 0, z = 0, dx = 1, dy = 0, dz = 0 } }
+        AIM.learn(shot, 440); AIM.learn(shot, 300); AIM.learn(shot, 440); check(not AIM.shy(cn), "learned too early")
+        shot.p = { 1000, 0, 15 }; AIM.learn(shot, 440); AIM.learn(shot, 440); check(not AIM.shy(cn), "bullets beside the head count"); shot.p = { 1000, 0, 5 }
+        AIM.learn(shot, 440); check(AIM.shy(cn), "not learned"); near2("learned: body", sp.X, sp.Y + 6, sp.Z); AIM.learned, AIM.through = nil, nil
         S.aimPart, AIM.onBody, e.d, ESP.merge = part, nil, d0, merge; mesh.GetSocketLocation = sock; mesh.SkeletalMesh.PhysicsAsset = E.null("PhysicsAsset"); ESP.boneSets = {}; E.tick(3)
     end
     -- keybind panel
@@ -1249,6 +1266,36 @@ do
     S.chEdge = true; E.tick(5); check(#parts() == 10, "dark edge")
     E.me.bIsAiming = true; E.tick(5); check(#parts() == 0, "stays with the sights"); S.chSights = false; E.tick(5); check(#parts() == 10, "switch for the sights")
     E.me.bIsAiming = false; S.chSights, S.chOn, S.chStyle, S.chThick, S.keysOn = true, false, 1, 2, true; E.tick(5)
+end
+
+-- effects: keep the good ones, take off the bad ones -----------------------------
+do
+    local S, FX = T.S, T.UI.FX
+    local function run(sec) for _ = 1, sec * 20 do E.tick(1); E.fxTick(0.05) end end
+    local function has(rn) for _, c in ipairs(E.fx) do if c.rn == rn then return c end end end
+    local function clean() for i = #E.fx, 1, -1 do E.fx[i] = nil end; for i = #E.fxAsk, 1, -1 do E.fxAsk[i] = nil end; FX.mem, FX.tries = {}, {} end
+    -- off: nothing is asked
+    E.addFx("Food_Stew", 65); E.addFx("Bleeding", 100); run(10); check(#E.fxAsk == 0, "asked although off")
+    -- host: the clock stands still
+    S.fxKeep = true; run(30); local st = has("Food_Stew"); check(st and st.RemainingTime > 52 and #E.fxAsk == 0, "host clock"); S.fxKeep = false; run(5); check(st.RemainingTime < 50.5, "clock does not go on after switching off")
+    -- client: renewed near the end, once per run, for ever
+    E.AUTH = false; clean(); S.fxOk = false; S.fxKeep = true; E.addFx("Food_Stew", 100); E.addFx("Stackfood", 90); E.addFx("Sheltered", 20); E.addFx("Hidden_Debuff", 500)
+    run(300); check(has("Food_Stew") and has("Stackfood"), "effect ran out"); check(not has("Sheltered"), "short effect kept")
+    local a, b = 0, 0; for _, q in ipairs(E.fxAsk) do if q == "+Food_Stew" then a = a + 1 elseif q == "+Stackfood" then b = b + 1 else check(false, "asked for " .. q) end end
+    check(a >= 3 and a <= 5 and b >= 3 and b <= 5, "requests: " .. a .. ", " .. b); check(S.fxOk, "client not counted as safe")
+    local n = 0; for _, c in ipairs(E.fx) do if c.rn == "Stackfood" then n = n + 1 end end; check(n <= 2, "stacked up: " .. n)
+    -- switched off: they end by themselves
+    S.fxKeep = false; run(110); check(not has("Food_Stew") and not has("Stackfood"), "still there after switching off")
+    -- the server ignores it: a few tries, then quiet
+    clean(); E.fxServer = false; S.fxKeep = true; E.addFx("Food_Stew", 70); run(200); check(#E.fxAsk >= 1 and #E.fxAsk <= 5, "tries: " .. #E.fxAsk); check(E.logHas("does not renew Food_Stew"), "log"); S.fxKeep = false; E.fxServer = true
+    -- eaten again or removed by the game: not brought back
+    clean(); S.fxKeep = true; E.addFx("Food_Stew", 500); run(5); table.remove(E.fx); run(20); check(#E.fxAsk == 0, "brought back an effect the game took away"); S.fxKeep = false
+    -- bad ones: visible debuffs only
+    clean(); E.addFx("Bleeding", 100); E.addFx("Hidden_Debuff", 100); E.addFx("Rain", 100); E.addFx("Food_Stew", 100)
+    menu("Player"); T.M.scrollTo(300); E.tick(25); check(FX.text():find("%- Bleeding") and FX.text():find("%+ Food Stew"), FX.text()); FX.once, FX.next = true, 0; run(2); close()
+    check(not has("Bleeding") and has("Hidden_Debuff") and has("Rain") and has("Food_Stew") and #E.fxAsk == 1, "button")
+    S.fxClean = true; E.addFx("Bleeding", 100); run(3); check(not has("Bleeding"), "switch"); E.fxServer = false; clean(); E.addFx("Bleeding", 1000); run(30); check(#E.fxAsk == 3, "hammering the server: " .. #E.fxAsk)
+    E.fxServer, S.fxClean, E.AUTH = true, false, true; clean(); check(not E.logHas("ERROR in effects"), "error")
 end
 
 -- panel background ------------------------------------------------------------

@@ -82,4 +82,4 @@ E.clickText("^Keybinds$"); E.tick(5)
 ICT_TEST.S.kshow_freecam = false; E.tick(5)
 do local w = E.find("^Fullbright$"); E.click(w.slotRef.pos.X + 230, w.slotRef.pos.Y); E.tick(5) end
 render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")
-E.press("ESCAPE"); E.tick(2); E.clickText("^Player$"); E.tick(5); ICT_TEST.M.scrollTo(9999); E.tick(5); render("menu-player-end"); io.write("menu-player-end.svg\n")
+E.press("ESCAPE"); E.tick(2); E.clickText("^Player$"); E.tick(5); E.addFx("Food_Stew", 900); E.addFx("Bleeding", 42); E.addFx("Stackfood", 1210); E.tick(30); ICT_TEST.M.scrollTo(9999); E.tick(5); render("menu-player-end"); io.write("menu-player-end.svg\n")

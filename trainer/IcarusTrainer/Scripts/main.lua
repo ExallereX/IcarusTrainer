@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.18.1"
+local VERSION = "0.19.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -62,6 +62,7 @@ local S = {
     -- player
     keepHealth = false, keepStamina = false, keepOxygen = false, keepFood = false, keepWater = false,
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
+    fxKeep = false, fxClean = false, fxOk = false, fxKick = false,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
     mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, skinMany = true, skinSpeed = 1, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
@@ -119,6 +120,8 @@ local BINDABLE = {
     { id = "mineCorpse",  name = "Mine corpses",        kind = "bool" },
     { id = "repairOn",    name = "Keep item repaired",  kind = "bool" },
     { id = "repairNow",   name = "Repair item in hand", kind = "action" },
+    { id = "fxKeep",      name = "Keep good effects",   kind = "bool" },
+    { id = "fxClean",     name = "Remove bad effects",  kind = "bool" },
     { id = "sortInv",     name = "Sort backpack",       kind = "action" },
 }
 -- ores by the words in the game's own row names; anything else is "Other"
@@ -2090,6 +2093,31 @@ end
 -- a point on the surface of the rock, not further than the range from your chest. A fresh ore is a plain static
 -- mesh (BP_VoxelRock.Mesh); the mined mesh (GeneratedMeshComponent) only exists after its first hit. Up to 0.9.0
 -- only the second one was searched, so ores nobody had hit yet were skipped (log 26 Dec: never "0 -> 1").
+-- One range for ores, trees and corpses (slider, up to 6 m). Known to work: hits up to 4.5 m, skinning and loot up to 3.5 m.
+-- Further away it is tried; when the server does not react there, that kind goes back to its known range until the next start.
+PM.CAP = { hit = 450, skin = 350 }
+PM.far = {}
+function PM.mineReach(kind)
+    local r = S.mineRange * 100
+    if PM.far[kind] == false then r = math.min(r, PM.CAP[kind]) end
+    return r
+end
+function PM.farTry(kind, d, worked)                              -- true = this failure was only the distance
+    if d <= PM.CAP[kind] then return false end
+    if worked then
+        if PM.far[kind] ~= true then PM.far[kind] = true; log("miner: %s works from %.1f m", kind == "hit" and "hitting" or "skinning", d / 100) end
+        return false
+    end
+    if PM.far[kind] == true then return false end
+    PM.farBad = PM.farBad or {}
+    PM.farBad[kind] = (PM.farBad[kind] or 0) + 1
+    if PM.farBad[kind] >= (kind == "hit" and 3 or 1) then
+        PM.far[kind] = false
+        log("miner: no reaction to %s from %.1f m, range is %.1f m for it now", kind == "hit" and "hits" or "skinning", d / 100, PM.CAP[kind] / 100)
+        toast(string.format("Auto miner: %s only works up to %.1f m here", kind == "hit" and "hitting" or "skinning", PM.CAP[kind] / 100))
+    end
+    return true
+end
 function PM.minePoint(me, e, MN, n)
     local x, y, z = actorLoc(me)
     if not x then return nil end
@@ -2101,7 +2129,7 @@ function PM.minePoint(me, e, MN, n)
             local o, b = {}, {}
             pcall(function() ksl():GetComponentBounds(mesh, o, b, {}) end)
             if not (o.X and b.X) then o, b = { X = e.x, Y = e.y, Z = e.z }, { X = 120, Y = 120, Z = 120 } end
-            local reach = S.mineRange * 100
+            local reach = PM.mineReach("hit")
             local far = vlen(math.max(math.abs(x - o.X) - b.X, 0), math.max(math.abs(y - o.Y) - b.Y, 0), math.max(math.abs(z - o.Z) - b.Z, 0)) > reach
             local round = e.mineMiss or 0                        -- 0, 1: both halves of the points, 2, 3: again without the exact triangles
             for i = 1, far and 0 or 8 do
@@ -2194,7 +2222,9 @@ function PM.mineTick(pc, me, now)
             MN.count, MN.bad, MN.move = MN.count + 1, 0, now
             MN.skip[J.key] = now + 60
         elseif moved then MN.bad, J.e.mineBad, MN.move = 0, 0, now
-        else
+        end
+        if moved then PM.farTry("hit", J.d, true)
+        elseif not PM.farTry("hit", J.d, false) then
             MN.bad, J.e.mineBad = MN.bad + 1, (J.e.mineBad or 0) + 1
             if J.e.mineBad >= 6 then MN.skip[J.key] = now + 60; J.e.mineBad = 0 end
         end
@@ -2472,7 +2502,7 @@ function UI.CHOP.hit(C, me, e, P, n, now)
     C.hits, C.last, C.lastE = C.hits + 1, e.key, U.name(e)
     C.first, C.sent, C.by = C.first or now, now, e.kind == "corpse" and "mineCorpse" or "mineTree"
     PM.hitNext = now + 1 / clamp(S.mineRate, 0.5, 5)
-    C.job = { e = e, what = "hit", n = n, t = now, min = PM.hitNext }
+    C.job = { e = e, what = "hit", n = n, t = now, min = PM.hitNext, d = P.d }
 end
 -- Corpses being skinned. Several can run at the same time (each has its own timer on the host). Whether the game lets one
 -- player do that is not known: if one stops while others were asked, it is one at a time until the next start.
@@ -2488,9 +2518,11 @@ function UI.CHOP.skins(C, now)
         if not done and not broke and now < J.till then n = n + 1
         else
             C.skin[key] = nil
-            logOnce("cskin" .. tostring(done) .. tostring(J.mixed) .. tostring(C.knifeId) .. e.cn, "miner: skinning %s %s after %.1f s (base time %.1f s, knife %s %s, several at once: %s, skinning seen: %s)", e.cn,
-                done and "done" or broke and "STOPPED" or "NOT done", now - J.t, J.dur, tostring(C.knifeId), C.knife and string.format("%.2f", C.knife) or "?", J.mixed and "yes" or "no", J.began and string.format("after %.1f s", J.began - J.t) or "no")
-            if not done and J.mixed then
+            logOnce("cskin" .. tostring(done) .. tostring(J.mixed) .. tostring(C.knifeId) .. e.cn, "miner: skinning %s %s after %.1f s (base time %.1f s, knife %s %s, several at once: %s, from %.1f m)", e.cn,
+                done and "done" or broke and "STOPPED" or "NOT done", now - J.t, J.dur, tostring(C.knifeId), C.knife and string.format("%.2f", C.knife) or "?", J.mixed and "yes" or "no", J.d / 100)
+            if done then PM.farTry("skin", J.d, true) end
+            if not done and PM.farTry("skin", J.d, false) then       -- too far away, not a sign against several at once
+            elseif not done and J.mixed then
                 if not U.single then U.single = true; log("miner: skinning several corpses at once does not work here, one at a time now") end
             elseif not done then
                 C.bad[key] = (C.bad[key] or 0) + 1
@@ -2523,6 +2555,8 @@ function UI.CHOP.tick(pc, me, now)
             if not done and now < J.till then return end
             C.job = nil
             logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s", J.what, e.cn, done and "done" or "NOT done", now - J.t)
+            if not done and PM.farTry("skin", J.d, false) then return end      -- too far away: again from closer
+            if done then PM.farTry("skin", J.d, true) end
             C.looted = C.looted or {}; C.looted[e.key] = true
             return
         end
@@ -2532,6 +2566,7 @@ function UI.CHOP.tick(pc, me, now)
         if not gone and e.kind == "tree" then local _, m = U.prims(e.a); n = m end
         if gone or n ~= J.n then
             logOnce("chit" .. e.kind .. tostring(gone) .. tostring(e.part), "miner: %s (%s, %s) changed after %d hits: parts %s -> %s", e.cn, e.kind, tostring(e.part), (C.bad[e.key] or 0) + 1, tostring(J.n), gone and "gone" or tostring(n))
+            PM.farTry("hit", J.d, true)
             C.bad[e.key] = nil
             C.last, C.fell = nil, now
             C.at.tree, C.at.log = 0, 0                           -- something fell or was split: look again now
@@ -2556,11 +2591,12 @@ function UI.CHOP.tick(pc, me, now)
     if not x then return end
     local L = {}
     for _, k in ipairs({ "tree", "log", "corpse" }) do for _, e in ipairs(C.near[k] or {}) do
-        if S[k == "corpse" and "mineCorpse" or "mineTree"] and (C.skip[e.key] or 0) <= now then e.d = vlen(e.x - x, e.y - y, e.z - z); L[#L + 1] = e end
+        if S[k == "corpse" and "mineCorpse" or "mineTree"] and (C.skip[e.key] or 0) <= now then e.d = vlen(e.x - x, e.y - y, e.z - z); e.raw = kind == "knife" and k == "corpse" and U.yes(e.a, "HasBeenSkinned") == false; L[#L + 1] = e end      -- raw: skin them all before the first loot
     end end
     -- the one you are working on first, then logs, then by distance
     table.sort(L, function(p, q)
-        local a, b = p.key == C.last and 0 or p.kind == "log" and 1 or 2, q.key == C.last and 0 or q.kind == "log" and 1 or 2
+        local function ord(e) return e.key == C.last and 0 or (e.kind == "log" or e.raw) and 1 or 2 end
+        local a, b = ord(p), ord(q)
         if a ~= b then return a < b end
         return p.d < q.d
     end)
@@ -2589,18 +2625,17 @@ function UI.CHOP.tick(pc, me, now)
                 C.why = C.why or (want == "knife" and "Corpse: take a knife to skin it." or want == "axe" and "Tree: take an axe." or "Bones: take a pickaxe.")
             elseif want and fits then
                 tries = tries + 1
-                local reach = S.mineRange * 100
-                if what ~= "hit" then reach = math.min(reach, 350) end      -- the game's own interact distance
+                local reach = PM.mineReach(what == "hit" and "hit" or "skin")
                 local P, n = U.point(me, e, reach)
                 if P and what ~= "hit" then
                     local ok, dur = U.interact(me, e, what, P)
                     C.first, C.sent, C.by = C.first or now, now, "mineCorpse"
                     if ok and what == "Butcher" then
                         C.skin = C.skin or {}
-                        C.skin[e.key] = { e = e, t = now, dur = dur, till = now + math.max(dur, 1) / clamp(C.knife or 1, 0.2, 1) + 6 }
+                        C.skin[e.key] = { e = e, t = now, dur = dur, d = P.d, till = now + math.max(dur, 1) / clamp(C.knife or 1, 0.2, 1) + (P.d > PM.CAP.skin and PM.far.skin ~= true and 3 or 6) }
                         if skins > 0 then for _, q in pairs(C.skin) do q.mixed = true end end
                         C.next = now + 0.5                       -- let the server take the first one before the next is asked
-                    elseif ok then C.job = { e = e, what = what, t = now, till = now + 2 }
+                    elseif ok then C.job = { e = e, what = what, t = now, till = now + 2, d = P.d }
                     else C.skip[e.key] = now + 60; toast("Corpse: no " .. (what == "Loot" and "loot" or "skinning") .. " part found (see the log)") end
                     return
                 elseif P then
@@ -3587,13 +3622,14 @@ function UI.AIM.health(key)
 end
 function UI.AIM.fired(now)                                       -- for the log: the first 40 aimed shots and what they did
     local A = UI.AIM
-    if not A.key or not A.info or A.proof or A.shots >= 40 then return end
+    if not A.key or not A.info or A.proof then return end
     A.shots = A.shots + 1
+    local head = S.aimPart >= 2 and not (A.onBody and A.onBody[A.key])
     local ads, hip, aim = false, {}, {}
     pcall(function() ads = UI.yes(getPawn().bIsAiming) end)
     pcall(function() local d = SHOT.ctl.FirearmData; hip, aim = { d.HipAccuracy.X, d.HipAccuracy.Y }, { d.AimAccuracy.X, d.AimAccuracy.Y } end)
-    A.proof = { key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
-        S.aimPart >= 2 and A.onBody ~= A.key and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
+    A.proof = { rad = head and A.rad or nil, cn = A.cn, log = A.shots <= 40, key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
+        head and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
 end
 -- how far the bullet's line passes from the point that was aimed at
 function UI.AIM.miss(ray, p)
@@ -3740,12 +3776,39 @@ function UI.AIM.spread()
     return A.deg or 0
 end
 -- Is the head too small for the spread at this distance? Below about one hit in four the body is the better target.
+-- Animals whose head is somewhere else on the host. Moa (log 27 Dec): bullets 3 cm from the middle of the head at 12 m did nothing;
+-- the host plays the animation at another moment, and a long neck moves the head far. Others are learned: two bullets
+-- through the head without damage.
+UI.AIM.SHY = { "Moa" }
+function UI.AIM.shy(cn)
+    local A = UI.AIM
+    if A.learned and A.learned[cn] then return true end
+    for _, n in ipairs(A.SHY) do if cn:find(n, 1, true) then return true end end
+    return false
+end
+function UI.AIM.learn(p, hp)                                     -- p = finished shot, hp = health one second later
+    local A = UI.AIM
+    if not p.rad or not p.ray or not p.p or not p.hp then return end
+    if not hp or hp < p.hp then if A.through then A.through[p.cn] = nil end; return end
+    local x, y, z = p.p[1] - p.ray.x, p.p[2] - p.ray.y, p.p[3] - p.ray.z
+    local t = x * p.ray.dx + y * p.ray.dy + z * p.ray.dz
+    if vlen(p.ray.dx * t - x, p.ray.dy * t - y, p.ray.dz * t - z) > p.rad * 0.7 then return end
+    A.through = A.through or {}
+    A.through[p.cn] = (A.through[p.cn] or 0) + 1
+    if A.through[p.cn] < 2 then return end
+    A.learned = A.learned or {}
+    A.learned[p.cn] = true
+    log("aim: %s: two bullets through the head without damage, the host has the head elsewhere -> body until the next start", p.cn)
+end
 function UI.AIM.small(e, rad)
     if not S.aimAuto or not rad or rad <= 0 then return false end
     local R = (e.d or 0) * math.tan(math.rad(clamp(UI.AIM.spread(), 0, 20)))
-    local was = UI.AIM.onBody == e.key
+    UI.AIM.onBody = UI.AIM.onBody or {}
+    local was = UI.AIM.onBody[e.key]
     local now = rad < R * (was and 0.6 or 0.5)                   -- a bit of play, so it does not jump to and fro
-    if now and not was then UI.AIM.onBody = e.key elseif was and not now then UI.AIM.onBody = nil end
+    local elsewhere = UI.AIM.shy(e.cn)
+    UI.AIM.onBody[e.key] = (now or elsewhere) and true or nil
+    if elsewhere then return true end
     if now then logOnce("aimbody" .. e.cn, "aim: %s at %.0f m: head %.0f cm in radius, bullets spread %.0f cm -> body", e.cn, (e.d or 0) / 100, rad, R) end
     return now
 end
@@ -3785,6 +3848,7 @@ function UI.AIM.point(e, part)
                     mx, my, mz = lc.X + (mx - lc.X) * q, lc.Y + (my - lc.Y) * q, lc.Z + (mz - lc.Z) * q
                 end
             end
+            e.headRad = set.shape and set.shape.rad or nil
             if mx and free and set.shape and UI.AIM.small(e, set.shape.rad) then
                 local bx, by, bz = UI.AIM.body(e)
                 if bx then return bx, by, bz end
@@ -3834,7 +3898,8 @@ function UI.AIM.tick(pc, pawn, now)
         local p = A.proof
         A.proof = nil                                            -- first: a mistake in the log line must not stop the aim
         local hp = A.health(p.key)
-        log("aim shot: %s; %s; health %s -> %s", p.txt, A.miss(p.ray, p.p) .. ((p.n or 1) > 1 and " (best of " .. p.n .. " bullets)" or ""), tostring(p.hp), hp and tostring(hp) or "gone")
+        A.learn(p, hp)
+        if p.log then log("aim shot: %s; %s; health %s -> %s", p.txt, A.miss(p.ray, p.p) .. ((p.n or 1) > 1 and " (best of " .. p.n .. " bullets)" or ""), tostring(p.hp), hp and tostring(hp) or "gone") end
     end
     if not (S.aimOn and BIND.on.aim) or FC.menuOpen or S.freecam then A.key = nil; return end
     if UI.yes(pc.bShowMouseCursor) then A.key = nil; return end   -- inventory, map
@@ -3888,7 +3953,7 @@ function UI.AIM.tick(pc, pawn, now)
     local ep = wp - cp
     local ey = (wy - cy + 180) % 360 - 180
     local k = 1 - (S.aimSmooth / 100) ^ (dt * 60)                 -- same speed at every frame rate
-    A.goal = { x, y, z }
+    A.goal, A.cn, A.rad = { x, y, z }, e.cn, e.headRad
     A.info = string.format("%s with %s at %.0f m, target %.1f m/s, flight %.3f s, ping %.0f ms, off by %.1f deg", tostring(e.cn), tostring(SHOT.name), vlen(dx, dy, dz) / 100,
         vlen(vx, vy, vz) / 100, flight, lag * 1000, vlen(ep, ey, 0) * (1 - k))
     pc:SetControlRotation({ Pitch = clamp(cp + ep * k, -89, 89), Yaw = cy + ey * k, Roll = 0 })
@@ -4043,7 +4108,7 @@ end
 ------------------------------------------------------------------------------
 -- Settings profiles
 ------------------------------------------------------------------------------
-SET.SKIP = { itemFav = true, itemOk = true, itemKick = true, mineHitOk = true, mineKick = true, chopOk = true, chopKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
+SET.SKIP = { itemFav = true, itemOk = true, itemKick = true, mineHitOk = true, mineKick = true, chopOk = true, chopKick = true, fxOk = true, fxKick = true, cfgRev = true, profiles = true, profile = true, freecam = true }
 
 function SET.list()
     local out = {}
@@ -5332,6 +5397,142 @@ function UI.ITM.tick(pc, me, now)
     J.sent, I.sent = J.sent + 1, now
     I.next = now + 0.25
 end
+------------------------------------------------------------------------------
+-- Effects (food, tonics, wounds, sickness ...): UModifierStateComponent on the character, one per effect; type, name and merge
+-- rule in ModifierStatesTable. The host owns the clock. Host: the time left is written back. Client: the game's own request
+-- Proxy_AddModifier / Proxy_RemoveModifier on the network proxy (a Blueprint function like the teleport request).
+-- Only names and numbers are kept, never a component.
+------------------------------------------------------------------------------
+UI.FX = { next = 0, info = {}, mem = {}, off = {}, tries = {}, list = {} }
+UI.FX.BAD = { [1] = true, [5] = true }                           -- Debuff, Radiation. Biome and auras come from where you stand
+function UI.FX.row(rn)                                           -- { type, name, merge, visible }, once per effect
+    local F = UI.FX
+    if F.info[rn] then return F.info[rn] end
+    local row = UI.ITM.at(UI.ITM.table("ModifierStatesTable"), rn)
+    if not row then return nil end
+    local i = { name = UI.pretty(rn) }
+    pcall(function() i.type, i.merge, i.vis = tonumber(row.Type), tonumber(row.MergeType), UI.yes(row.VisibleToPlayer) end)
+    pcall(function() local n = row.ModifierName:ToString(); if type(n) == "string" and n:find("%S") then i.name = n end end)
+    F.info[rn] = i
+    log("effects: %s = %s, type %s, merge %s, visible %s", rn, i.name, tostring(i.type), tostring(i.merge), tostring(i.vis))
+    return i
+end
+function UI.FX.read(me)                                          -- what is on you now
+    local L = {}
+    local ok, arr = pcall(function() return me:K2_GetComponentsByClass(lib("/Script/Icarus.ModifierStateComponent")) end)
+    for _, c in ipairs(ok and toList(arr) or {}) do
+        if valid(c) then
+            local rn = UI.row(c, "DataRowHandleNew")
+            local i = rn and UI.FX.row(rn)
+            if i then
+                local e = { c = c, rn = rn, i = i, left = tonumber(c.RemainingTime) or 0, life = tonumber(c.ModifierLifetime) or 0, eff = tonumber(c.InitialEffectivenessModifier) or 0 }
+                pcall(function() e.dt = c.DataRowHandleNew.DataTableName:ToString() end)
+                L[#L + 1] = e
+            end
+        end
+    end
+    return L
+end
+function UI.FX.ask(fn, what, now)
+    local F = UI.FX
+    local px = UI.sub(getPC(), "BP_NetworkProxyComponent")
+    if not px then return false end
+    F.first, F.sent = F.first or now, now
+    local ok, err = pcall(fn, px)
+    if not ok then logOnce("fxerr" .. what, "effects: %s failed: %s", what, (tostring(err):gsub("%s+", " "))) end
+    return ok
+end
+function UI.FX.remove(me, e, now)
+    local F, k = UI.FX, "r" .. e.rn
+    local t = F.tries[k] or { n = 0 }
+    F.tries[k] = t
+    if now < (t.at or 0) then return end
+    if t.n >= 3 then t.n, t.at = 0, now + 60; log("effects: %s comes back or stays, tried again in 60 s", e.rn); return end
+    t.n, t.at = t.n + 1, now + 3
+    F.ask(function(px) px:Proxy_RemoveModifier(me, e.c.DataRowHandleNew) end, "remove", now)
+    logOnce("fxrem" .. e.rn, "effects: asked to remove %s (%s), %.0f s left", e.rn, e.i.name, e.left)
+end
+function UI.FX.renew(me, m, now, e)                              -- e = the running effect, nil when it has just ended
+    local F = UI.FX
+    m.n, m.at, m.was = (m.n or 0) + 1, now + 4, m.left
+    local h = e and e.c.DataRowHandleNew or { RowName = FName(m.rn), DataTableName = FName(m.dt) }
+    F.ask(function(px) px:Proxy_AddModifier(me, { Modifier = h, ModifierLifetime = m.life, ModifierEffectiveness = m.eff }) end, "renew", now)
+    logOnce("fxadd" .. m.rn .. tostring(e ~= nil), "effects: asked to renew %s (%s), %.0f s left, full time %.0f s, strength %d, merge %s", m.rn, m.i.name, m.left, m.life, m.eff, tostring(m.i.merge))
+end
+function UI.FX.tick(pc, me, now)
+    local F = UI.FX
+    if not S.fxKeep then F.mem = {} end
+    if not (S.fxKeep or S.fxClean or F.once or M.open and TABS[M.tab].id == "player") then return end
+    if now < F.next or not me or UI.dying(me) then return end
+    F.next = now + 1
+    F.auth = hasAuth(me)
+    if not F.auth and F.first and not S.fxOk and now - F.first > 15 then
+        S.fxOk, S.fxKick = true, false
+        saveSoon(); log("effects as client: still connected 15 s after the first request")
+    end
+    local L, seen = F.read(me), {}
+    F.list = {}
+    logOnce("fxcount" .. tostring(#L > 0), "effects: %d on the character (%s)", #L, F.auth and "host" or "client")
+    for _, e in ipairs(L) do
+        F.list[#F.list + 1] = { name = e.i.name, left = e.left, type = e.i.type }
+        if e.i.vis and F.BAD[e.i.type] and (S.fxClean or F.once) then F.remove(me, e, now)
+        elseif e.i.vis and e.i.type == 0 and S.fxKeep and e.life >= 60 and e.left > 0 then
+            local m = F.mem[e.rn]
+            if not m or not seen[e.rn] and e.left > m.left + 5 and not m.at then m = { rn = e.rn, i = e.i, life = math.min(e.life, 36000), eff = e.eff, dt = e.dt }; F.mem[e.rn] = m end
+            if F.auth then                                       -- host: the clock itself
+                m.top = math.max(m.top or 0, e.left)
+                if e.left < m.top - 0.5 then
+                    pcall(function() e.c.RemainingTime = m.top end)
+                    logOnce("fxhost" .. e.rn, "effects: %s held at %.0f s", e.rn, m.top)
+                end
+            end
+            if not seen[e.rn] or e.left > m.left then m.left, m.e = e.left, e end
+            seen[e.rn] = true
+        end
+    end
+    F.once = nil
+    for rn, m in pairs(F.mem) do
+        local e = m.e
+        m.e = nil                                                -- never keep the component
+        if m.at and seen[rn] and m.left > m.was + 5 then         -- renewed
+            logOnce("fxgot" .. rn, "effects: %s renewed, %.0f s left", rn, m.left)
+            m.n, m.at = 0, nil
+        end
+        if not F.auth and not (m.at and now < m.at) then
+            -- a refreshed effect can be asked for early; one that stacks would stand there twice, so at the last moment
+            if e and m.left <= ((m.i.merge == 1 or m.i.merge == 2) and 15 or 3) then
+                if (m.n or 0) < 2 then F.renew(me, m, now, e) end
+            elseif not e then
+                if m.left > 20 or (m.n or 0) >= 4 then           -- taken away by the game, or the server does not do it
+                    if m.left <= 20 then log("effects: the server does not renew %s, given up", rn) end
+                    F.mem[rn] = nil
+                elseif m.dt then F.renew(me, m, now) else F.mem[rn] = nil end
+            end
+        end
+    end
+end
+function UI.FX.leave(now)                                        -- world change, no game call
+    local F = UI.FX
+    if F.sent and F.auth == false and not S.fxOk and now - F.sent < 10 then
+        S.fxKick, S.fxKeep, S.fxClean = true, false, false
+        saveSoon()
+        log("effects as client: world change %.1f s after a request, probably kicked -> switched off", now - F.sent)
+    end
+    F.mem, F.tries, F.list, F.first, F.sent, F.auth, F.once, F.next = {}, {}, {}, nil, nil, nil, nil, 0
+end
+function UI.FX.text()
+    if S.fxKick and not S.fxKeep and not S.fxClean then return "Off: the server closed the connection right after a request." end
+    local t, n = {}, 0
+    for _, e in ipairs(UI.FX.list) do
+        if e.type == 0 or UI.FX.BAD[e.type] then
+            n = n + 1
+            if n <= 6 then t[#t + 1] = (UI.FX.BAD[e.type] and "- " or "+ ") .. e.name .. (e.left > 0 and string.format(" %d:%02d", math.floor(e.left / 60), math.floor(e.left % 60)) or "") end
+        end
+    end
+    if n == 0 then return "No effect on you." end
+    return table.concat(t, ", ") .. (n > 6 and " and " .. n - 6 .. " more" or "")
+end
+
 function UI.ITM.leave(now)                                       -- world change, no game call
     local I = UI.ITM
     if I.sent and I.auth == false and not S.itemOk and now - I.sent < 10 then
@@ -5514,7 +5715,7 @@ local function cardsFor(id)
             { title = "AIM ASSIST", items = {
                 { t = "toggle", k = "aimOn", label = "Aim at creatures while the key is held" },
                 { t = "seg", k = "aimPart", label = "Aim at", cols = 2, opts = { { 1, "Body" }, { 2, "Head" } } },
-                { t = "toggle", k = "aimAuto", label = "Body when the head is too small to hit" },
+                { t = "toggle", k = "aimAuto", label = "Body when the head is hard to hit" },
                 { t = "slider", k = "aimSmooth", label = "Smoothing", min = 0, max = 97, step = 1, fmt = "%d%%" },
                 { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
                 { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
@@ -5622,6 +5823,12 @@ local function cardsFor(id)
                 { t = "toggle", k = "noWait", label = "No wait between pick-ups" },
                 { t = "text", text = "As a client the host may refuse far or fast actions." },
             } },
+            { title = "EFFECTS", items = {
+                { t = "toggle", k = "fxKeep", label = "Keep good effects running" },
+                { t = "toggle", k = "fxClean", label = "Remove bad effects" },
+                { t = "button", label = "Remove bad effects now", fn = function() UI.FX.once, UI.FX.next, UI.FX.tries = true, 0, {} end },
+                { t = "text", text = UI.FX.text },
+            } },
             { title = "WEIGHT", items = {
                 { t = "toggle", k = "noOver", label = "No slowdown when overweight" },
                 { t = "slider", k = "overMin", label = "At least, while overweight", min = 1, max = 3, step = 0.1, fmt = "x%.1f" },
@@ -5632,7 +5839,7 @@ local function cardsFor(id)
                 { t = "toggle", k = "mineOre", label = "Mine ores" },
                 { t = "toggle", k = "mineTree", label = "Mine trees" },
                 { t = "toggle", k = "mineCorpse", label = "Mine corpses" },
-                { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
+                { t = "slider", k = "mineRange", label = "Range", min = 1, max = 6, step = 0.5, fmt = "%.1f m" },
                 { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
                 { t = "toggle", k = "skinMany", label = "Skin several corpses at once" },
                 { t = "slider", k = "skinSpeed", label = "Skinning speed", min = 1, max = 10, step = 0.5, fmt = "x%.1f", host = true },
@@ -6622,6 +6829,7 @@ function UI.onMapChange(why)
     UI.CHOP.leave(os.clock())
     UI.FIX.leave()
     UI.ITM.leave(os.clock())
+    UI.FX.leave(os.clock())
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -6634,6 +6842,7 @@ function UI.onMapChange(why)
     PM.f, PM.ws, PM.pull, PM.wsBase = {}, nil, nil, nil
     PM.bs, PM.over, PM.heavy, PM.H, PM.moving, PM.ot, PM.otAt, PM.pullOwn = nil, 1, nil, {}, false, false, nil, nil
     UI.AIM.key, UI.AIM.next = nil, 0
+    UI.AIM.onBody, UI.AIM.through = nil, nil
     UI.AIM.proof, UI.AIM.want, UI.AIM.hist, UI.AIM.pingAt = nil, nil, nil, nil
     FC.body, FC.pend, FC.block, FC.crossReq, FC.on, FC.old = nil, nil, nil, false, nil, nil
     SHOT.forget()
@@ -6792,6 +7001,7 @@ local function gameTick()
     UI.timed("weapon", UI.GUN.tick, me, now)
     UI.timed("repair", UI.FIX.tick, pc, me, now)
     UI.timed("items", UI.ITM.tick, pc, me, now)
+    UI.timed("effects", UI.FX.tick, pc, me, now)
     UI.applyTextSize()
 
     UI.timed("esp.scan", ESP.step, pc, pawn, now)
@@ -6886,5 +7096,5 @@ reloadTrainer = function()
     else log("RestartCurrentMod not available in this UE4SS build - restart the game to reload") end
 end
 
-if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT, ICT_TEST.M, ICT_TEST.BIND, ICT_TEST.UI = ESP, S, HUD, FC, SHOT, M, BIND, UI end   -- mock tests only
+if type(ICT_TEST) == "table" then ICT_TEST.ESP, ICT_TEST.S, ICT_TEST.HUD, ICT_TEST.FC, ICT_TEST.SHOT, ICT_TEST.M, ICT_TEST.BIND, ICT_TEST.UI, ICT_TEST.PM = ESP, S, HUD, FC, SHOT, M, BIND, UI, PM end   -- mock tests only
 log("IcarusTrainer %s loaded (%s). Press %s (or %s) for the menu.", VERSION, FRAME.hook and "per-frame" or "timer", KEYS.menu, KEYS.menuAlt)

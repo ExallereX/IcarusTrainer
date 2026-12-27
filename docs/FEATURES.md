@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.18.1)
+# IcarusTrainer - features (0.19.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -13,11 +13,12 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Draw the bow faster (`drawSpeed`), own side | all; accepted by the server in the log of 25 Dec | `bow draw:` |
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
-| Player | AUTO MINER: master switch `mineOn` (off, has the key), `mineOre` (on), `mineTree`, `mineCorpse` (off), shared `mineRange` (4.5 m to the surface) and `mineRate` (1 hit per second) | all; ores, trees and skinning work (27 Dec) | `ore miner:`, `miner:`, `miner: parts of` |
+| Player | AUTO MINER: master switch `mineOn` (off, has the key), `mineOre` (on), `mineTree`, `mineCorpse` (off), shared `mineRange` (4.5 m to the surface, up to 6) and `mineRate` (1 hit per second) | all; ores, trees and skinning work (27 Dec) | `ore miner:`, `miner:`, `miner: parts of` |
 | Info | Keybind panel: `keysOn` (on), `keysMenu`, `keysSize` (12), `kshow_<feature>` (on; column SHOW in tab Keybinds); as tall as the list, movable | all | |
 | Info | Crosshair: `chOn` (off), `chStyle`, `chCol`, `chSize`, `chGap`, `chThick`, `chAlpha`, `chEdge`, `chSights` | all | |
 | Combat | `aimAuto` (on): body when the head is too small for the spread at this distance | all | `aim: .. -> body`, `body middle:` |
 | Combat | Head aim point: middle of the head's hit shape (`UI.AIM.shape`), kept inside 80 % of the crit zone's radius | all | `head middle:` |
+| Player | Effects: `fxKeep` (good ones with 60 s or more are renewed), `fxClean` (visible debuffs and radiation), button Remove now; both off | all; host: own clock, client: `Proxy_AddModifier` / `Proxy_RemoveModifier`, untested | `effects:` |
 | Player | Skinning: `skinMany` (on, up to 4 corpses at once), `skinSpeed` (x1; host / solo, the timer runs on the host) | see left | `miner: skinning` |
 | Info | Minimap: `mapOn` (on), `mapTurn` (on), `mapMarks`, `mapRange` (100 m), `mapSize` (220); `mapPlayers`, `mapAnimals`, `mapOres` (on, independent of Visuals), `mapOther` (on, kinds switched on in Visuals); movable | all | `map` in `perf:` |
 | Weapons | `noRecoil`, `noSpread` (both off): fields of `FirearmData` set to 0, shotgun pellets keep their spread | recoil: all; spread: host / solo | `weapon: no` |

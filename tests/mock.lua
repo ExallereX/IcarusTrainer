@@ -405,6 +405,24 @@ function E.setup()
     E.proxy = U({ Cheat_SetDurabilityOnFocusedItem = function(self, n) assert(math.type(n) == "integer"); self.fix = (self.fix or 0) + 1; self.fixTo = n; if E.noFix ~= true then E.pickDur.Value, E.dur.Durability = n, n end end,
         Cheat_AddStat = function(self, en, v) assert(math.type(v) == "integer"); self.stat = (self.stat or 0) + 1; local n = en.Value:ToString(); assert(E.stats[n], n); if E.serverOk then E.stats[n] = E.stats[n] + v end end, Cheat_SetPlayerLocation = function(self, l, nav) assert(nav == true, "second value must be true"); self.asked = (self.asked or 0) + 1; if E.serverOk then E.me.loc = vec(l.X, l.Y, l.Z) end end, Proxy_SortInventory = function(self, inv, ty) self.sorted = { inv, ty } end }, "BP_NetworkProxyComponentSurvival_C")
     pc.BP_NetworkProxyComponent = E.proxy
+    -- effects: { type, merge, visible }; the clock runs on the host. E.fxServer = false: the server ignores the requests
+    E.fxDef = { Food_Stew = { 0, 1, true }, Stackfood = { 0, 0, true }, Bleeding = { 1, 0, true }, Sheltered = { 0, 1, true }, Hidden_Debuff = { 1, 0, false }, Rain = { 2, 0, true } }
+    E.fx, E.fxAsk, E.fxServer = {}, {}, true
+    function E.addFx(rn, left, life)
+        local c = U({ DataRowHandleNew = { RowName = str(rn), DataTableName = str("D_ModifierStates") }, RemainingTime = left, ModifierLifetime = life or left, InitialEffectivenessModifier = 100 }, "ModifierStateComponent")
+        c.rn = rn; E.fx[#E.fx + 1] = c; return c
+    end
+    function E.fxTick(dt) for i = #E.fx, 1, -1 do local c = E.fx[i]; if c.RemainingTime > 0 then c.RemainingTime = c.RemainingTime - dt; if c.RemainingTime <= 0 then table.remove(E.fx, i) end end end end
+    E.proxy.Proxy_RemoveModifier = function(_, who, h) assert(who == me); local rn = h.RowName:ToString(); E.fxAsk[#E.fxAsk + 1] = "-" .. rn; if E.fxServer then for i = #E.fx, 1, -1 do if E.fx[i].rn == rn then table.remove(E.fx, i) end end end end
+    E.proxy.Proxy_AddModifier = function(_, who, m)
+        assert(who == me and m.ModifierLifetime > 0 and math.type(m.ModifierEffectiveness) == "integer")
+        local rn = m.Modifier.RowName:ToString(); assert(m.Modifier.DataTableName:ToString() == "D_ModifierStates"); E.fxAsk[#E.fxAsk + 1] = "+" .. rn
+        if not E.fxServer then return end
+        if E.fxDef[rn][2] == 1 then for _, c in ipairs(E.fx) do if c.rn == rn then c.RemainingTime = math.max(c.RemainingTime, m.ModifierLifetime); return end end end
+        E.addFx(rn, m.ModifierLifetime)
+    end
+    local oldComps = me.K2_GetComponentsByClass
+    me.K2_GetComponentsByClass = function(self, cls) if cls == E.objects["/Script/Icarus.ModifierStateComponent"] then return arr(E.fx) end if oldComps then return oldComps(self, cls) end return arr({}) end
     E.pc = pc
     -- item table (asset): 30 metals and some others; the request takes a row as a whole
     local tbl, names = "/Game/Mock/D_ItemTemplate.D_ItemTemplate", { "None", "Wood", "Stone_Pickaxe", "Iron_Pickaxe", "Pickaxe_Rack" }
@@ -420,6 +438,7 @@ function E.setup()
     E.texture = E.texture or U({}, "Texture2D")
     local function asset(cls, path, data) return U({ GetFullName = function() return cls .. " " .. path end, FindRow = function(_, n) E.rowName(n); return data[n] end }, cls) end
     E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able),
+        ModifierStatesTable = asset("ModifierStatesTable", "/Game/Mock/D_ModifierStates.D_ModifierStates", setmetatable({}, { __index = function(_, n) local d = E.fxDef[n]; return d and { Type = d[1], MergeType = d[2], VisibleToPlayer = d[3], ModifierName = FText((n:gsub("_", " "))) } end })),
         FieldGuideCategoriesTable = asset("FieldGuideCategoriesTable", "/Game/Mock/D_FG.D_FG", { Tools = { DisplayOrder = 2, DisplayName = FText("Tools & Gear") }, Raw = { DisplayOrder = 1, DisplayName = FText("Raw Materials") } }) }
     E.guide = E.guide or U({ GetCategoryForItem = function(_, h)
         local n = assert(h.__static, "not the handle of the row"); E.guideAsks = (E.guideAsks or 0) + 1
