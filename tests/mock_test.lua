@@ -894,6 +894,35 @@ do
     E.inHand = nil; E.tick(10)
 end
 
+-- creatures that appear while a long ore search runs (user, 27 Dec) ---------------
+do
+    local S, w = T.S, E.wolf
+    local keep, all, ores = {}, E.byClass.IcarusNPCCharacter, E.byClass.VoxelResource
+    for _, k in ipairs({ "esp", "espCreature", "espOre", "aimOn" }) do keep[k] = S[k] end
+    S.esp, S.espCreature, S.espOre = true, true, true
+    E.byClass.IcarusNPCCharacter = { E.bear }
+    local many = {}; for i = 1, 3000 do many[i] = ores[1] end
+    E.byClass.VoxelResource = many
+    E.tick(600)
+    local old, late = w.loc, 0
+    w.loc = E.vec(3000, 0, 0)
+    for r = 1, 12 do                                             -- at 12 moments of the search
+        E.byClass.IcarusNPCCharacter = { E.bear }; E.tick(400 + r * 17)
+        local function shown() for _, e in ipairs(T.ESP.list) do if e.actor == w then return true end end end
+        local w8 = 0; while shown() and w8 < 600 do E.tick(1); w8 = w8 + 1 end; check(not shown(), "wolf stays in the list")
+        E.byClass.IcarusNPCCharacter = { E.bear, w }
+        local n = 0; while not shown() and n < 600 do E.tick(1); n = n + 1 end
+        late = math.max(late, n)
+        local c = 0; for _, e in ipairs(T.ESP.npcs) do if e.actor == w then c = c + 1 end end; check(c == 1, "wolf " .. c .. " times in the list")
+        E.tick(200); c = 0; for _, e in ipairs(T.ESP.npcs) do if e.actor == w then c = c + 1 end end; check(c == 1, "wolf " .. c .. " times after the next search")
+    end
+    check(late <= 14, "new creature shown after " .. late .. " frames")
+    print("  new creature shown after at most " .. late .. " frames")
+    w.loc = old; E.byClass.IcarusNPCCharacter, E.byClass.VoxelResource = all, ores
+    for k, v in pairs(keep) do S[k] = v end
+    E.tick(300)
+end
+
 -- aim with a gun: measuring, running target, ping ---------------------------------
 do
     local S, SH, w = T.S, T.SHOT, E.wolf
@@ -953,6 +982,10 @@ do
     check(E.logHas("bullet not found"), "bullet found although there is none")
     w.loc = E.vec(3000, 0, 0); S.aimLead = false; T.UI.AIM.shots = 0; E.tick(60); shot(150000, E.me); E.tick(40)
     check(E.logHas("at the body, lead OFF, sights no, spread hip 3/2 aim 0.5/0.25; bullet passes 20 cm beside and 10 cm below the point; health"), "way of the bullet not in the log"); S.aimLead = true
+    -- lead off and the target runs: said on the screen, and the speed is in the log, also after the first 40 shots
+    T.UI.AIM.shots, S.aimLead, w.vel = 100, false, E.vec(0, 900, 0); E.tick(5); fc.LastFireTime = fc.LastFireTime + 1; E.tick(40)
+    check(E.logHas("target 9.0 m/s, .* lead OFF"), "running target not logged"); check(E.logHas("Lead is OFF: shots land behind"), "no hint")
+    S.aimLead, w.vel = true, nil
     -- a hit makes the head jerk: the view must not flick with it, but still get there (user, 26 Dec)
     do
         w.loc, w.vel = E.vec(3000, 0, 0), E.vec(0, 0, 0); S.aimPart, S.aimSmooth = 2, 80

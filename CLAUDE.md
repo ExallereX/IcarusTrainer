@@ -11,7 +11,7 @@ UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7
 - FSlateBrush has no OutlineSettings and no RoundedBox: `DrawAs` is at most 3. 4 makes every rectangle invisible.
 - A property the class does not have comes back as an empty object; any call on it except `IsValid` crashes. Check with `UI.isA` first, follow objects with `UI.sub`.
 - No game call in `UI.onMapChange`. Every new cached object must be dropped there.
-- The world is huge: never add a FindAllOf outside `ESP.SRC` / `SHOT.learn`.
+- The world is huge: never add a FindAllOf outside `ESP.SRC` / `ESP.fresh` / `SHOT.learn`. `ESP.fresh` looks for new creatures every 0.4 s past the running search, reads only the new ones and shares `nextSearch` and the pause after an expensive search.
 - Survival, movement values and time of day only with authority. Whole game speed also as a client, on the own side only (user, 25 Dec); `Cheat_SetServerTimeDilation` changes it for everybody and is not used. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
 - Pictures (`UI.PIC`): `Image:SetBrushFromSoftTexture(row.Icon, false)` loads in the background; empty the brush first and keep the widget hidden until `Brush.ResourceObject` is valid. Never keep table rows or soft pointers, read them again.
 - Bullet speed (`SHOT.learn`): only own shots without a hit count; a rifle bullet lives a frame or two, `FindAllOf` then finds stopped or foreign ones. Fallback `FireData.Impulse / CachedBallisticData.Weight`. shots.txt starts with `v2`.

@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.2"
+local VERSION = "0.19.3"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -1181,7 +1181,46 @@ function ESP.forget()                                           -- world or pawn
     ESP.npcs, ESP.atkList, ESP.map = {}, {}, {}
 end
 
+-- Quick look for creatures that just appeared. The normal search comes every 2 s and waits behind the others (2000 ores =
+-- about 80 frames), so an animal that spawned close by was at the player before it had a label (user, 27 Dec).
+-- Only creatures that are not in the list yet are read, the rest costs one address each.
+function ESP.fresh(pawn, now)
+    if now < (ESP.freshAt or 0) or now < (ESP.nextSearch or 0) then return false end      -- never two searches in a row
+    ESP.freshAt = now + 0.4
+    local s
+    for _, q in ipairs(ESP.SRC) do if q.read == "npc" then s = q; break end end
+    if not s or not s.out or not ESP.wanted(s) or (ESP.J and ESP.J.src == s) then return false end
+    local mx, my, mz = actorLoc(pawn)
+    if not mx then return false end
+    local t0 = UI.wall()
+    local all = FindAllOf(s.cls) or {}
+    ESP.nextSearch = now + CFG.SEARCH_GAP
+    local pause = now + (UI.wall() - t0) * CFG.COST_K            -- slow PC: both searches share the pause
+    ESP.freshAt = math.max(now + 0.4, pause)
+    if pause > now + s.every then s.next = math.max(s.next or 0, pause) end      -- only then: else the normal one never gets its turn
+    local known, n = {}, 0
+    for _, e in ipairs(s.out) do known[e.key] = true end
+    for _, a in ipairs(all) do
+        if n >= 10 then break end                                -- a big pack: the rest at the next look
+        if valid(a) and not known[addr(a)] and not UI.dying(a) then
+            local x, y, z = actorLoc(a)
+            local d = x and vlen(x - mx, y - my, z - mz)
+            if d and d <= S[s.range] * 100 * 1.25 then
+                local ok, e = pcall(ESP.READ[s.read], a, { x = x, y = y, z = z, key = addr(a) }, className(a), s)
+                if not ok then logErr("read new " .. s.cls, e)
+                elseif e then
+                    s.out[#s.out + 1], n = e, n + 1
+                    ESP.freshN = (ESP.freshN or 0) + 1
+                    if ESP.freshN <= 60 then log("esp: new creature %s at %.0f m%s", tostring(e.cn), d / 100, e.hunts and ", after you" or "") end
+                end
+            end
+        end
+    end
+    if n > 0 then ESP.merge(pawn) end                        -- on the screen now, not when the running search is done
+    return true
+end
 function ESP.step(pc, pawn, now)
+    if ESP.fresh(pawn, now) then return end
     local J = ESP.J
     if J then
         local src = J.src
@@ -1239,6 +1278,7 @@ function ESP.step(pc, pawn, now)
     best.cost = math.max(best.cost or 0, cost)
     best.n = #all
     best.next = now + math.max(best.every, cost * CFG.COST_K)
+    if best.read == "npc" then ESP.freshAt = now + math.max(0.4, cost * CFG.COST_K) end
     ESP.nextSearch = now + CFG.SEARCH_GAP
     ESP.J = { src = best, all = all, pos = 0, out = {}, tames = {}, x = x, y = y, z = z }
 end
@@ -3628,7 +3668,9 @@ function UI.AIM.fired(now)                                       -- for the log:
     local ads, hip, aim = false, {}, {}
     pcall(function() ads = UI.yes(getPawn().bIsAiming) end)
     pcall(function() local d = SHOT.ctl.FirearmData; hip, aim = { d.HipAccuracy.X, d.HipAccuracy.Y }, { d.AimAccuracy.X, d.AimAccuracy.Y } end)
-    A.proof = { rad = head and A.rad or nil, cn = A.cn, log = A.shots <= 40, key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
+    local quick = (A.vel or 0) > 200                              -- running targets have their own 60 lines
+    if quick then A.runs = (A.runs or 0) + 1 end
+    A.proof = { rad = head and A.rad or nil, cn = A.cn, log = A.shots <= 40 or quick and A.runs <= 60, key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
         head and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
 end
 -- how far the bullet's line passes from the point that was aimed at
@@ -3918,8 +3960,14 @@ function UI.AIM.tick(pc, pawn, now)
     if not x then return end
     local d = SHOT.ctl and SHOT.name and SHOT.load()[SHOT.name]
     local flight, lag, vx, vy, vz = 0, 0, 0, 0, 0
+    if SHOT.ctl then vx, vy, vz = A.speed(e, now) end            -- also without lead, for the log and the hint
+    A.vel = vlen(vx, vy, vz)
+    if A.leadWas ~= S.aimLead then A.leadWas = S.aimLead; log("aim: lead, drop and ping %s", S.aimLead and "on" or "OFF") end
+    if not S.aimLead and A.vel > 300 and now >= (A.hintAt or 0) then
+        A.hintAt = now + 60
+        toast("Lead is OFF: shots land behind running animals (tab Combat)")
+    end
     if S.aimLead and SHOT.ctl then                               -- flight time and drop (measured weapon), ping
-        vx, vy, vz = A.speed(e, now)
         lag = A.lag(pawn, now)
         local sp = d and SHOT.force and SHOT.aimForce(d) * d.k or 0
         local px, py, pz, g = x + vx * lag, y + vy * lag, z + vz * lag, 0
