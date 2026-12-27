@@ -79,5 +79,6 @@ end
 ICT_TEST.S.itemFav = "Iron_Pickaxe|Wood"
 E.clickText("^Item spawn$"); E.tick(100); ICT_TEST.UI.ITM.sel = "Wood"; E.tick(40); render("menu-items-search"); io.write("menu-items-search.svg\n")
 E.clickText("^Keybinds$"); E.tick(5)
-do local w = E.find("^Fullbright$"); E.click(w.slotRef.pos.X + 270, w.slotRef.pos.Y); E.tick(5) end
+ICT_TEST.S.kshow_freecam = false; E.tick(5)
+do local w = E.find("^Fullbright$"); E.click(w.slotRef.pos.X + 230, w.slotRef.pos.Y); E.tick(5) end
 render("menu-keybinds-pick"); io.write("menu-keybinds-pick.svg\n")
