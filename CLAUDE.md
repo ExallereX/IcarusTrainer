@@ -1,0 +1,51 @@
+# IcarusTrainer
+
+UE4SS 4.0.0 Lua mod for ICARUS (Steam, UE 4.27). Framework from AstroTrainer 0.7.0; its engine rules apply here too.
+
+## Rules
+- `main` on GitHub is the only source. Never push to `main`: branch from the latest `origin/main`, pull request, the user merges.
+- Ask before running the game, decompiling anything or deleting data. User-facing replies start with "!".
+- State only what a test, a log or the header dump shows. The mock can't prove in-game behaviour.
+
+## Engine rules of this game
+- FSlateBrush has no OutlineSettings and no RoundedBox: `DrawAs` is at most 3. 4 makes every rectangle invisible.
+- A property the class does not have comes back as an empty object; any call on it except `IsValid` crashes. Check with `UI.isA` first, follow objects with `UI.sub`.
+- No game call in `UI.onMapChange`. Every new cached object must be dropped there.
+- The world is huge: never add a FindAllOf outside `ESP.SRC` / `SHOT.learn`.
+- Survival, movement values and time of day only with authority. Whole game speed also as a client, on the own side only (user, 25 Dec); `Cheat_SetServerTimeDilation` changes it for everybody and is not used. Teleport as a client is allowed (user, 25 Dec), moves only the own character and must report when the server refuses.
+- Pictures (`UI.PIC`): `Image:SetBrushFromSoftTexture(row.Icon, false)` loads in the background; empty the brush first and keep the widget hidden until `Brush.ResourceObject` is valid. Never keep table rows or soft pointers, read them again.
+- Bullet speed (`SHOT.learn`): only own shots without a hit count; a rifle bullet lives a frame or two, `FindAllOf` then finds stopped or foreign ones. Fallback `FireData.Impulse / CachedBallisticData.Weight`. shots.txt starts with `v2`.
+- Changed weapon data: own values are kept in `UI.GUN.mem` per weapon address (numbers only, dropped on a world change), so a weapon that was put away can be restored. Every part and the `CosmeticController` has its own copy of `FirearmData`.
+- A function that ends without `return` gives no value, and `tostring(f())` then throws. In code that runs every frame clear the pending job before the log line, else one error stops the feature for good (0.13.1).
+- Aim: only the way of the animal (actor location) is followed in full; head, lead and drop go through the smoothing, because they jump on a hit.
+- Trees / corpses (`UI.CHOP`): `TreeBase` (untouched = `ProxyTreeMesh`, later `TreePrimitives`), `BP_StaticItem_TreePrimitive_C` while `RequiresSubdivide`, `BP_GOAP_Corpse_C` (`HasBeenSkinned` -> loot -> `IsSkeleton` -> bones). Never hit a corpse before `IsSkeleton`. Skin / loot = `UpdateCachedActiveInteractableHit(hit)` + `OnInteract(type of the behaviour)`. `ToolDamage` reads 0 as a client, so the tool is told by its row name.
+- Interact parts of an actor (`UI.CHOP.parts`): ask for `InteractableBehaviour` components and read `OwnedBehaviours` of the `TraitBehaviours` components; on a client the first list missed the skinning part (log 27 Dec).
+- Miner switches: `mineOn` = main switch (key, every automatic stop), `mineOre` / `mineTree` / `mineCorpse` = what. How it is built, for other games: project doc `claude/ue-auto-miner.md`.
+- Tall tabs scroll: while cards are drawn `G.clip` cuts `gRect`, `gText`, `hit` and `hov`. Draw card content only through these.
+- Item categories: `FieldGuideFunctionLibrary:GetCategoryForItem(row.ItemStaticData)`, fallback `UI.ITM.PARTS`.
+- Items (`UI.ITM`): `pc:OnServer_AddItem(row)` with the userdata of `ItemTemplateTable:FindRow(name)`, never a self-made table (the struct holds arrays and a GUID). As a client: one item, 10 s wait, then the rest.
+- Of the game's `Cheat_*` functions only `Cheat_SetPlayerLocation` ("Client: ask the server instead") `Cheat_AddStat` (tab Bonuses) and `Cheat_SetDurabilityOnFocusedItem` (`UI.FIX`, host / solo only: a server ignores it from a client) are used, all off by default. `Cheat_AddStat` only with authority: a client gets disconnected 1-3 s after sending it (log 25 Dec). Treat the other native `Cheat_*` of `UNetworkProxyComponent` the same way. Account currency and talents are not touched.
+- `SetIgnoreMoveInput` does not stop walking here: freecam uses `DisableInput` on the pawn (`FC.hold`).
+- Interaction, melee and tools use one trace of the controller: distances live in `ViewTraceRegistrations` (`RegisterForViewTraces`). Only re-register the current pawn.
+- Hits: a client only reports what it hit (`Server_OwningClientActionableHit`), no damage number. Never set `InteractHoldTime` to 0, a 0 s timer does not fire.
+- A bow reports a small `GetLaunchForce` while it is drawn or reloaded: aim with `SHOT.aimForce` (full draw), never with `SHOT.force`.
+- Getting on / off a mount changes the pawn (`session.ride`). `pawn` = what the controller moves, `me` = the character (stats, weapon, bonuses, screen effects).
+- Overweight does not change `MaxWalkSpeed` (log 25 Dec). Compare `GetMaxSpeed()` and the walked speed.
+- Volumes are sorted by priority when they enter the world: set `Priority` before `FinishSpawningActor`. Camera post process settings come after all volumes.
+- As a client never speed up the world clock for something that runs for long (desync). Own character: `PM.ownTime`, only while it moves.
+- Menu text: give `gText` a `maxW` or use `M.textLines`; widths come from `UI.textW` (Roboto, points x 4/3). `tests/mock_test.lua` fails when texts overlap or leave the window. `tests/preview.lua` needs the Roboto font installed for true pictures.
+- The freecam is its own camera: `pc:FOV` alone is not enough, set its `CameraComponent`.
+- Aim assist targets `IcarusNPCGOAPCharacter` and worms (`IcarusPawn`, read by `ESP.READ.worm`), never players, tames or mounts (`IcarusMountCharacter`).
+- Ore miner (`PM.mineTick`): `InvokeHit(hit)` on the melee behaviour of the held pickaxe, surface point from `K2_LineTraceComponent` of the rock's own mesh. `Cheat_MineVoxels` works as a client (radius in metres) but deletes the ore without paying: never use it. Keep the stops (`unpaid`, `bad`) and `PM.mineLeave`.
+- UE4SS 4.0.0: a weak pointer field in a struct table (`FHitResult.Component`) accepts actors and its own FWeakObjectPtr values, but no other object. Take the weak pointer from a trace result.
+- Currencies are in the player's own save (`%LocalAppData%\Icarus\Saved\PlayerData\<SteamID>\Profile.json`, `MetaResources`). `installer/currency.go` and `UI.CUR` edit only that list, always after a backup. The game reads the file again while it runs (user, 26 Dec), so it can stay open. Read, change and write in one go, never from an old copy.
+- Weapons (`UI.GUN`): each firearm component has its own `FirearmData` copy; change plain fields there (`bUnlimitedAmmo`, `LaunchForce`, `DamageMultiplier`), own values back in `UI.GUN.restore`. The server counts ammo, spawns projectiles and calculates damage. Never measure a shot (`SHOT.learn`) while they are changed.
+- A fresh ore is `BP_VoxelRock.Mesh` (static mesh), `GeneratedMeshComponent` only has a surface after the first hit. Worm `CurrentState` 0 = in the ground, 1 = out.
+- Attacks are read for the nearest creatures in `ESP.attackScan`, on the screen or not; never tie it to the label loop. The ring shows time, the reach is not known.
+- Cards of a tab may need at most 850 units of height (`M.fullH`, tested). Reorder cards when one column gets too long.
+- Worms have no `Mesh`, capsule or `CurrentTarget`: body in `MainMesh`, target in `TargetActor`, level in `CurrentLevel`, mouth in `CritArea_Mouth`.
+- main.lua is close to Lua's 200-local limit: put new functions in the tables.
+
+## Check and ship
+All three tests must end in PASSED, look at every changed tab in tests/out, then `sh installer/build.sh`.
+A release = VERSION, trainer README.txt, changelog, FEATURES.md, zip with the trainer folder + installer.
