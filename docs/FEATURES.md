@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.19.4)
+# IcarusTrainer - features (0.20.0)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -30,6 +30,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Combat | Shot path, measured by the first shot per weapon | all | `shot:` |
 | Combat | Aim assist: creatures only, key "Aim at creature" (hold Mouse 4), `aimOn` off by default; lead, drop and ping `aimLead`, `aimExtra` 0 - 250 ms | all | `aim:`, `aim shot:` |
 | Combat | Creature movement line | all | |
+| Combat | Rifle list (`UI.LST`): effects, talents with your rank, attachments, items, ammo and guns with a matching stat, written to `rifle_stats.txt`; reads only | all | `rifle list:` |
 | Player | Whole game speed | host, solo: everyone; client: own side only | `whole game speed:` |
 | Info | Background strength of all panels (`infoBg`, 80) | all | |
 | Info | Stats with time left, temperature, clock, biome, speed (`infoSpeed`), creature card | all | `info:` |

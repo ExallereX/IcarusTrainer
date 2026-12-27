@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.4"
+local VERSION = "0.20.0"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -5611,6 +5611,161 @@ function UI.FX.text()
     return table.concat(t, ", ") .. (n > 6 and " and " .. n - 6 .. " more" or "")
 end
 
+------------------------------------------------------------------------------
+-- Rifle list (user, 27 Dec): the host makes the bullet, so only things the host itself counts can help a client's rifle.
+-- Reads the game's tables and writes every effect, attachment, ammo ... with a matching stat into rifle_stats.txt.
+-- Only reads, sends nothing. A few rows per frame; only names and numbers are kept.
+------------------------------------------------------------------------------
+UI.LST = { file = modDir .. "rifle_stats.txt" }
+UI.LST.WORDS = { "accura", "spread", "assist", "homing", "recoil", "projectile", "firearm", "rifle", "ranged", "crit", "pierc", "penetr", "aim", "gun", "bullet", "ammo", "reload" }
+UI.LST.SRC = {
+    { cls = "ModifierStatesTable", title = "EFFECTS", map = "GrantedStats", name = "ModifierName",
+      more = function(r) return string.format("type %s, merge %s, players %s", tostring(tonumber(r.Type)), tostring(tonumber(r.MergeType)), tostring(UI.yes(r.bEffectsPlayers))) end },
+    { cls = "TalentsTable", title = "TALENTS (your rank / all ranks: what each rank gives)", talents = true },
+    { cls = "AlterationsTable", title = "ATTACHMENTS (what they do)", map = "Stats", name = "DisplayName" },
+    { cls = "EquippableTable", title = "THINGS YOU WEAR OR HOLD", map = "GrantedStats" },
+    { cls = "ConsumableTable", title = "FOOD, DRINKS, TONICS", map = "Stats" },
+    { cls = "AmmoTypesTable", title = "AMMO", map = "Stats", all = true,
+      more = function(r) return string.format("damage %s, accuracy %s/%s", tostring(r.ProjectileDamage), tostring(r.ProjectileAccuracy.X), tostring(r.ProjectileAccuracy.Y)) end },
+    { cls = "FirearmDataTable", title = "GUNS", map = "Stats", all = true,
+      more = function(r) return string.format("spread hip %s/%s, sights %s/%s", tostring(r.HipAccuracy.X), tostring(r.HipAccuracy.Y), tostring(r.AimAccuracy.X), tostring(r.AimAccuracy.Y)) end },
+    { cls = "IcarusAttachmentsTable", link = true },
+    { cls = "ItemsStaticTable", title = "ITEMS (id for Item spawn)", items = true },
+}
+function UI.LST.match(n)
+    n = n:lower()
+    for _, w in ipairs(UI.LST.WORDS) do if n:find(w, 1, true) then return true end end
+    return false
+end
+function UI.LST.stats(map)                                       -- TMap<FStatsEnum, int32> -> "name value, ..."; second: one of them matches
+    local t, hit = {}, false
+    map:ForEach(function(k, v)                                   -- must return nothing: UE4SS drops exactly one nil per entry
+        local n, x
+        pcall(function() n = toStr(unwrap(k).Value) end)
+        pcall(function() x = tonumber(unwrap(v)) end)
+        if n and n ~= "None" then
+            t[#t + 1] = n .. " " .. tostring(x)
+            if UI.LST.match(n) then hit = true end
+        end
+    end)
+    table.sort(t)
+    return table.concat(t, ", "), hit
+end
+function UI.LST.start()
+    if UI.LST.J then return end
+    UI.LST.J = { s = 1, i = 0, out = {}, n = 0, has = {}, link = {}, bad = 0 }
+    UI.LST.last = nil
+    log("rifle list: started")
+end
+function UI.LST.ranks()                                          -- your talents: name of the row -> rank, plain data of the character
+    local own, n = {}, 0
+    pcall(function()
+        local ps = UI.sub(getPC(), "PlayerState")
+        if not ps then return end
+        for _, t in ipairs(toList(ps.ActiveCharacter.Talents)) do
+            local rn, r = toStr(t.RowName), tonumber(t.Rank)
+            if rn and r then own[rn], n = r, n + 1 end
+        end
+    end)
+    log("rifle list: %d talents of your own read", n)
+    return n > 0 and own or nil
+end
+function UI.LST.talent(J, rn, r)
+    if J.own == nil then J.own = UI.LST.ranks() or false end
+    logOnce("lsttal", "rifle list: reading the first talent (%s)", rn)
+    local t, hit = {}, false
+    for i, w in ipairs(toList(r.Rewards)) do
+        local s, h = UI.LST.stats(w.GrantedStats)
+        t[#t + 1] = i .. ") " .. (s ~= "" and s or "-")
+        hit = hit or h
+    end
+    if not hit then return end
+    local nm
+    pcall(function() nm = r.DisplayName:ToString() end)
+    J.n = J.n + 1
+    J.out[#J.out + 1] = string.format("%s (%s) [tree %s] you have %s of %d: %s", rn, tostring(nm), tostring(UI.row(r, "TalentTree")), J.own and tostring(J.own[rn] or 0) or "?", #t, table.concat(t, "  "))
+end
+function UI.LST.row(J, s, rn, r)
+    if s.talents then return UI.LST.talent(J, rn, r) end
+    if s.link then J.link[rn] = UI.row(r, "GrantedAlteration"); return end
+    if s.items then
+        local why = {}
+        local at = UI.row(r, "Attachments")
+        for _, q in ipairs({ { "AlterationsTable", at and J.link[at] }, { "EquippableTable", UI.row(r, "Equippable") }, { "ConsumableTable", UI.row(r, "Consumable") } }) do
+            local x = q[2] and J.has[q[1] .. "|" .. q[2]]
+            if x then why[#why + 1] = x end
+        end
+        if #why > 0 then J.n = J.n + 1; J.out[#J.out + 1] = rn .. ": " .. table.concat(why, " | ") end
+        return
+    end
+    logOnce("lstmap", "rifle list: reading the first list of stats (%s %s)", s.cls, rn)      -- a crash right after this line = this read
+    local t, hit = UI.LST.stats(r[s.map])
+    if not hit and not s.all then return end
+    local nm, more
+    if s.name then pcall(function() nm = r[s.name]:ToString() end) end
+    if s.more then pcall(function() more = s.more(r) end) end
+    J.n = J.n + 1
+    if hit then J.has[s.cls .. "|" .. rn] = t end
+    J.out[#J.out + 1] = rn .. (type(nm) == "string" and nm:find("%S") and " (" .. nm .. ")" or "") .. (more and " [" .. more .. "]" or "") .. ": " .. (t ~= "" and t or "-")
+end
+function UI.LST.creatures(J)                                     -- which creatures the bullets' own aim assist could use
+    J.out[#J.out + 1] = "\n== CREATURES NEAR YOU (aim assist target)"
+    local seen = {}
+    for _, e in ipairs(ESP.npcs or {}) do
+        if e.beast and not e.worm and not seen[e.cn] and valid(e.actor) then
+            seen[e.cn] = true
+            local g, r
+            pcall(function() g, r = e.actor.GenerateAimAssistTargetComponent, tonumber(e.actor.OverrideAimAssistCollisionRadius) end)
+            J.out[#J.out + 1] = string.format("%s: target %s, radius %s", e.cn, type(g) == "boolean" and tostring(g) or type(g) == "number" and tostring(g) or "not readable", tostring(r))
+        end
+    end
+end
+function UI.LST.tick()
+    local L = UI.LST
+    local J = L.J
+    if not J then return end
+    local s = L.SRC[J.s]
+    if not s then                                                -- tables done: creatures, stat names, file
+        if not J.cr then J.cr = true; pcall(L.creatures, J) end
+        J.wait = (J.wait or 0) + 1
+        if not PM.boostNames() and J.wait < 1000 then return end
+        J.out[#J.out + 1] = "\n== ALL STATS WITH A MATCHING NAME"
+        for _, n in ipairs(PM.names and PM.names.list or {}) do if L.match(n) then J.out[#J.out + 1] = n end end
+        L.J = nil
+        local f = io.open(L.file, "w")
+        if f then f:write("IcarusTrainer " .. VERSION .. ", " .. J.n .. " entries\n", table.concat(J.out, "\n"), "\n"); f:close() end
+        L.last = f and string.format("Done: %d entries in rifle_stats.txt, folder IcarusTrainer.", J.n) or "Could not write rifle_stats.txt."
+        log("rifle list: %d entries, %d rows not readable, %s", J.n, J.bad, f and L.file or "file not written")
+        toast(f and "Rifle list written: rifle_stats.txt" or "Could not write rifle_stats.txt")
+        return
+    end
+    local t = UI.ITM.table(s.cls)
+    if not J.names then
+        local ok, names = pcall(function() return t:GetRowNames() end)
+        J.names, J.i = ok and type(names) == "table" and names or {}, 0
+        log("rifle list: %s, %d rows", s.cls, #J.names)
+        if s.title then J.out[#J.out + 1] = "\n== " .. s.title .. (#J.names == 0 and " - table not readable" or "") end
+    end
+    local t0 = UI.wall()
+    for _ = 1, 25 do
+        J.i = J.i + 1
+        local rn = J.names[J.i]
+        if rn == nil or not t then J.s, J.names = J.s + 1, nil; return end
+        rn = tostring(rn)
+        if rn ~= "None" and rn ~= "" then
+            local ok, err = pcall(function() local r = UI.ITM.at(t, rn); if r then L.row(J, s, rn, r) end end)
+            if not ok then J.bad = J.bad + 1; logOnce("lstbad" .. s.cls, "rifle list: %s %s not readable: %s", s.cls, rn, (tostring(err):gsub("%s+", " "))) end
+        end
+        if UI.wall() - t0 > 0.003 then return end
+    end
+end
+function UI.LST.text()
+    local J = UI.LST.J
+    if J then return string.format("Reading... step %d of %d, %d found", math.min(J.s, #UI.LST.SRC), #UI.LST.SRC, J.n) end
+    return UI.LST.last or "Writes everything that could help rifles into rifle_stats.txt. Only reads, sends nothing."
+end
+function UI.LST.leave() UI.LST.J = nil end                       -- world change, no game call
+
 function UI.ITM.leave(now)                                       -- world change, no game call
     local I = UI.ITM
     if I.sent and I.auth == false and not S.itemOk and now - I.sent < 10 then
@@ -5812,6 +5967,10 @@ local function cardsFor(id)
                 { t = "toggle", k = "atkRing", label = "Ring and countdown on the creature" },
                 { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
                 { t = "text", text = "The ring closes in until the hit. Red = after you, orange = not. Its size is not the reach. ATTACK = no time known." },
+            } },
+            { title = "RIFLE LIST", items = {
+                { t = "button", label = "Write the list", fn = UI.LST.start },
+                { t = "text", text = UI.LST.text },
             } },
             { title = "CREATURE MOVEMENT", items = {
                 { t = "toggle", k = "movePred", label = "Line to where it will be" },
@@ -6908,6 +7067,7 @@ function UI.onMapChange(why)
     UI.FIX.leave()
     UI.ITM.leave(os.clock())
     UI.FX.leave(os.clock())
+    UI.LST.leave()
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -7079,6 +7239,7 @@ local function gameTick()
     UI.timed("weapon", UI.GUN.tick, me, now)
     UI.timed("repair", UI.FIX.tick, pc, me, now)
     UI.timed("items", UI.ITM.tick, pc, me, now)
+    UI.timed("list", UI.LST.tick)
     UI.timed("effects", UI.FX.tick, pc, me, now)
     UI.applyTextSize()
 

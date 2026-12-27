@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.20.0** Combat > Rifle list: writes every effect, talent (with your rank), attachment, item, ammo and gun with a stat that could matter for rifles into `rifle_stats.txt`. Only reads the game's tables, sends nothing. Not run in game yet.
 - **0.19.4** fix: with "Lead, drop and ping" on, the aim went into the ground in front of an animal that came straight at you. Sideways lead is unchanged. Not run in game yet.
 - **0.19.3** creatures that appear are looked for every 0.4 s, also while the long ore search runs (before: every 2 s, and behind the other searches). A message when you aim at a running animal with "Lead, drop and ping" off. Shots at running animals have their own 60 log lines. Not run in game yet.
 - **0.19.2** fix: effects renewed as a client had a strength of 0 % (0.19.1, log of 27 Dec); now 100 %, compared with the strength they had before. Food that ignores a second portion is replaced 3 seconds before it ends instead of coming back after a gap. Not run in game yet.

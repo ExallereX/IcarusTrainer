@@ -894,6 +894,21 @@ do
     E.inHand = nil; E.tick(10)
 end
 
+-- rifle list: only reads, finds effects, attachments and the item that carries one -----
+do
+    local asked, given = #E.fxAsk, #E.given
+    menu("Combat"); E.clickText("^Write the list$"); E.tick(2); check(E.shown():find("Reading"), "no progress"); E.tick(900)
+    check(E.shown():find("rifle_stats.txt"), "no result in the menu"); close()
+    local f = assert(io.open(T.UI.LST.file)); local x = f:read("a"); f:close()
+    for _, w in ipairs({ "Food_Stew (Food Stew) [type 0, merge 1, players true]: BaseFirearmDamage_+% 10, BaseMaxHealth 75", "Barrel (Match Barrel): BaseRangedAccuracy_+% 60", "Metal_Part_1_S: BaseRangedAccuracy_+% 60", "Rifle [spread hip 1.8/1.8, sights 0.5/0.55]: -", "Round [damage 70",
+        "Focus (Focus Fire) [tree Combat_Firearms] you have 1 of 2: 1) BaseRangedAccuracy_+% 10  2) BaseRangedAccuracy_+% 25", "Rifles (Rifle Redress) [tree Combat_Firearms] you have 0 of 1" }) do
+        check(x:find(w, 1, true), "missing in the list: " .. w) end
+    for _, w in ipairs({ "Grip", "Boots", "Tea", "Metal_Part_2_S", "Stackfood", "Cook", "table not readable" }) do check(not x:find(w, 1, true), "should not be in the list: " .. w) end
+    check(#E.fxAsk == asked and #E.given == given, "sent something"); check(not errors(), tostring(errors()))
+    T.UI.LST.start(); E.tick(2); T.UI.LST.leave(); check(not T.UI.LST.J, "goes on after a world change")
+    os.remove(T.UI.LST.file)
+end
+
 -- creatures that appear while a long ore search runs (user, 27 Dec) ---------------
 do
     local S, w = T.S, E.wolf
