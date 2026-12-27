@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.17.0)
+# IcarusTrainer - features (0.17.1)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -14,7 +14,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Player | No slowdown when overweight (`noOver`, minimum `overMin`; measured speeds `nG*`, `nV*`): host walking speed, client: own character (`CustomTimeDilation`), only while walking | all | `overweight:`, `overweight measured` |
 | Bonuses | `Cheat_AddStat` for `BaseWeightCapacity_+%`, `BaseMeleeDamage_+%`, `BaseProjectileDamage_+%`, bow draw speed; `boostHost` off by default | host, solo only (clients get kicked) | `stat names:`, `stat bonus:`, file `stats.txt` |
 | Player | AUTO MINER: master switch `mineOn` (off, has the key), `mineOre` (on), `mineTree`, `mineCorpse` (off), shared `mineRange` (4.5 m to the surface) and `mineRate` (1 hit per second) | all; ores and trees work as a client (27 Dec), corpses not confirmed | `ore miner:`, `miner:`, `miner: parts of` |
-| Info | Keybind panel: `keysOn` (on), `keysMenu`, `keysSize` (12); as tall as the list, movable | all | |
+| Info | Keybind panel: `keysOn` (on), `keysMenu`, `keysSize` (12), `kshow_<feature>` (on; column SHOW in tab Keybinds); as tall as the list, movable | all | |
 | Info | Crosshair: `chOn` (off), `chStyle`, `chCol`, `chSize`, `chGap`, `chThick`, `chAlpha`, `chEdge`, `chSights` | all | |
 | Combat | Head aim point: middle of the head's hit shape (`UI.AIM.shape`), kept inside 80 % of the crit zone's radius | all | `head middle:` |
 | Info | Minimap: `mapOn` (on), `mapTurn` (on), `mapMarks`, `mapRange` (100 m), `mapSize` (220); `mapPlayers`, `mapAnimals`, `mapOres` (on, independent of Visuals), `mapOther` (on, kinds switched on in Visuals); movable | all | `map` in `perf:` |

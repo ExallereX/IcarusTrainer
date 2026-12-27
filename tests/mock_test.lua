@@ -1005,7 +1005,7 @@ do
     for _, auth in ipairs({ true, false }) do for _, size in ipairs({ 10, 13, 18 }) do
         E.AUTH = auth; S.menuSize = size; S.profile, S.profiles = "Default", "Default|Cave run with bow 1234|WWWWWWWWWWWWWWWWWWWWWWWW"; S.holdTime = 0.8; E.tick(5)
         for _, tab in ipairs({ "Visuals", "ESP Style", "Combat", "Weapons", "Info", "Player", "Item spawn", "Bonuses", "Navigation", "World", "Keybinds", "Settings" }) do
-            menu(tab); T.M.fullH = 0; E.tick(60); check(T.M.fullH <= 850 or T.M.scrollMax > 0, tab .. ": too tall without a scroll bar, " .. T.M.fullH); check(T.M.win[4] <= 1080 or tab == "Item spawn" or tab == "Keybinds", tab .. " taller than the screen")
+            menu(tab); T.M.fullH = 0; E.tick(60); check(T.M.fullH <= 850 or T.M.scrollMax > 0, tab .. ": too tall without a scroll bar, " .. T.M.fullH); check(T.M.win[4] <= 1080 or tab == "Item spawn", tab .. " taller than the screen")
             local b, win, z = boxes(), T.M.win, nil
             for _, a in ipairs(b) do if a.text == "TRAINER" then z = a.z end end
             local m = {}
@@ -1031,7 +1031,7 @@ end
 -- any key -------------------------------------------------------------------
 do
     local S = T.S
-    local function cell(row) local w = assert(E.find("^" .. row .. "$"), row); E.click(w.slotRef.pos.X + 270 * S.menuSize / 13, w.slotRef.pos.Y); E.tick(3) end
+    local function cell(row) T.M.scrollTo(300); E.tick(2); local w = assert(E.find("^" .. row .. "$"), row); E.click(w.slotRef.pos.X + 226 * S.menuSize / 13, w.slotRef.pos.Y); E.tick(3) end
     S.keysOn = false; E.tick(5)                                  -- its rows have the same names as the table
     menu("Keybinds")
     cell("No fog"); check(E.find("^Wheel up$") and E.find("^Shift left$"), "key list missing")
@@ -1161,6 +1161,18 @@ do
     S.keysOn = false; E.tick(5); check(not HUD.box.keys and not E.shown():find("INSERT"), "panel stays")
     for k in pairs(S) do if k:sub(1, 4) == "key_" then S[k] = "" end end
     S.key_esp, S.key_aim, S.kmode_noFog, S.keysSize = "F6", "XBUTTON_ONE", 1, 12
+
+    -- column SHOW in tab Keybinds: what the panel lists; the table scrolls and has normal letters
+    S.keysOn, S.key_noFog, S.key_tpCross = true, "F7", "F9"; E.tick(5); check(E.shown():find("F7") and E.shown():find("F9"), "both listed at first")
+    S.keysOn = false; menu("Keybinds"); local M = T.M; M.scrollTo(0); E.tick(5)
+    check(M.scrollMax > 0 and M.win[4] <= 1080, "Keybinds does not scroll"); check(E.find("^ESP$") and not E.find("^Sort backpack$"), "top of the list")
+    for _, q in ipairs(E.texts()) do if q.text == "Creatures" or q.text == "Toggle" then check(q.fontSize >= 12, q.text .. " too small: " .. q.fontSize) end end
+    M.scrollTo(300); E.tick(5); local q = assert(E.find("^No fog$")); E.click(q.slotRef.pos.X + 526, q.slotRef.pos.Y); E.tick(5)
+    check(S.kshow_noFog == false and S.kshow_tpCross == true, "switch SHOW")
+    E.wheel.MouseScrollDown = true; E.tick(80); E.wheel.MouseScrollDown = nil; E.tick(3); check(M.scroll == M.scrollMax and E.find("^Sort backpack$") and not E.find("^ESP$"), "wheel to the end")
+    M.scrollTo(0); E.tick(2); M.focus = 0; for _ = 1, 80 do E.press("DOWN_ARROW") end; E.tick(5); check(M.scroll > 0, "arrow keys")
+    close(); S.keysOn = true; E.tick(5); sh = E.shown(); check(not sh:find("F7") and sh:find("F9|Teleport to crosshair"), "hidden row still in the panel")
+    S.kshow_noFog, S.key_noFog, S.key_tpCross = true, "", ""
 
     -- crosshair: even around the middle of the screen, in whole pixels
     local function parts() local r = {}; for _, q in ipairs(T.UI.hud.cross.r) do if q.shown then local s = q.slot; r[#r + 1] = { s.pos.X, s.pos.Y, s.size.X, s.size.Y } end end return r end

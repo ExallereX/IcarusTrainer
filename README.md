@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.17.1** tab Keybinds: normal letter size, scroll bar, and a column SHOW that chooses which keys the keybind panel lists. The tab is never taller than the screen. Not run in game yet.
 - **0.17.0** tab Info: keybind panel (every feature with a key and its state, grows with the list, own size, movable) and crosshair (cross, dot or both, colour, length, gap, thickness, dark edge, hidden while aiming with the sights; off by default). Aim at the head now goes to the middle of the head's hit shape, not to the middle of the game's crit zone, but never leaves that zone. Not run in game yet.
 - **0.16.1** minimap: own switches for players, animals, ores (independent of Visuals) and other things; players are bigger and always on top; players and animals move smoothly on it with the ESP off. Not run in game yet.
 - **0.16.0** minimap (tab Info, on by default, movable). Auto miner moved to tab Player with its own main switch; its key now says "Auto miner enabled / disabled". Tab Items is called Item spawn. Stats panel shows your speed. A tab that is taller than the window or the screen gets a scroll bar (wheel, click on the bar, arrow keys). Fix for corpses: the skinning part is also looked up in the list of the interact component and may be `BP_Interactable_Harvest_Animal` as well. Not run in game yet.

@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.17.0"
+local VERSION = "0.17.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -148,6 +148,7 @@ for _, f in ipairs(BINDABLE) do
     BINDABLE_BY_ID[f.id] = f
     S["key_" .. f.id] = ""
     S["kmode_" .. f.id] = 1
+    S["kshow_" .. f.id] = true                                  -- in the keybind panel (tab Info)
 end
 S.key_esp = "F6"
 S.key_aim, S.kmode_aim = "XBUTTON_ONE", 2
@@ -3862,7 +3863,7 @@ local TABS = {
     { id = "boost",    name = "Bonuses",    title = "Currencies, and stat bonuses for your character (host / solo)" },
     { id = "nav",      name = "Navigation", title = "Freecam, teleport and waypoints" },
     { id = "world",    name = "World",      title = "Camera, light, view and time of day" },
-    { id = "keys",     name = "Keybinds",   title = "Keys for features" },
+    { id = "keys",     name = "Keybinds",   title = "Keys for features, SHOW = in the keybind panel" },
     { id = "settings", name = "Settings",   title = "Profiles, interface and reset" },
 }
 local M = { open = false, tab = 1, focus = 0, auth = false, keyQ = {}, anim = {}, dt = 0, openT = 0, closeT = nil,
@@ -3944,7 +3945,7 @@ function SET.delete(name)
 end
 function SET.reset()
     for k, v in pairs(SET.defaults) do
-        if not SET.SKIP[k] and k:sub(1, 4) ~= "key_" and k:sub(1, 6) ~= "kmode_" then S[k] = v end
+        if not SET.SKIP[k] and k:sub(1, 4) ~= "key_" and k:sub(1, 6) ~= "kmode_" and k:sub(1, 6) ~= "kshow_" then S[k] = v end
     end
     S.freecam, S.profile = false, ""
     SET.afterChange()
@@ -4661,7 +4662,7 @@ function HUD.keyRows()
     local L = {}
     if S.keysMenu then L[1] = { "INSERT", "Menu", M.open } end
     for _, f in ipairs(BINDABLE) do
-        if isBound(f.id) and not (f.host and not M.auth) then
+        if isBound(f.id) and S["kshow_" .. f.id] and not (f.host and not M.auth) then
             local on
             if f.kind == "bool" then on = S[f.id] and true or false
             elseif f.kind ~= "action" then on = BIND.on[f.id] and true or false end
@@ -5407,7 +5408,7 @@ local function cardsFor(id)
                 { t = "toggle", k = "keysOn", label = "Show the keys in use" },
                 { t = "toggle", k = "keysMenu", label = "Also show the menu key" },
                 { t = "slider", k = "keysSize", label = "Size", min = 7, max = 26, step = 1, fmt = "%d" },
-                { t = "text", text = "Lists every feature with a key. Keys are set in tab Keybinds." },
+                { t = "text", text = "Choose what it lists in tab Keybinds, column SHOW." },
             } },
             { title = "CROSSHAIR", items = {
                 { t = "toggle", k = "chOn", label = "Show crosshair" },
@@ -5861,45 +5862,73 @@ local function bindStateText(f)
     return on and ("ON " .. string.format(f.fmt, S[f.id])) or "OFF", on
 end
 
+function M.bar(x, y, h, k)                                       -- scroll bar of M.scroll: a click jumps there
+    local size = math.max(24 * k, h * h / (h + M.scrollMax))
+    local hv = hov(x - 6 * k, y, 20 * k, h)
+    gRect(x, y, 8 * k, h, T.field, 1, 2 * k)
+    gRect(x, y + (h - size) * M.scroll / M.scrollMax, 8 * k, size, hv and T.green or T.ctrlHov, 1, 2 * k)
+    hit(x - 6 * k, y, 20 * k, h, function() M.scrollTo(clamp((Mouse.y - y - size * 0.5) / math.max(1, h - size), 0, 1) * M.scrollMax) end)
+end
+-- fixed head and help, the rows between them scroll
 local function drawKeysTab(cx, cy, cw, ch, k, fs)
     drawCard({ title = "KEYBINDS", items = {} }, cx, cy, cw, ch, k, fs)
-    local x = cx + 18 * k
-    local colKey, colMode, colState = x + 260 * k, x + 430 * k, cx + cw - 18 * k
+    local x, right = cx + 18 * k, cx + cw - 32 * k
+    local colKey, colMode, colShow, colState = x + 216 * k, x + 348 * k, x + 508 * k, right
     local sfs = math.max(8, fs - 2)
+    local cfs = math.max(8, fs - 1)
     gText("KEY", colKey, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
     gText("MODE", colMode, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
+    gText("SHOW", colShow, cy + 21 * k, T.dim, sfs, 0, 0.5, true)
     gText("STATE", colState, cy + 21 * k, T.dim, sfs, 1, 0.5, true)
-    local rh = math.min(28 * k, (ch - 40 * k - 76 * k) / #BINDABLE)
-    sfs = math.max(7, math.min(sfs, math.floor((rh - 7 * k) / 1.45)))          -- letters no higher than the boxes
-    local y = cy + 40 * k
-    for _, f in ipairs(BINDABLE) do
-        local cyy = y + rh * 0.5
-        local dis = f.host and not M.auth
-        gText(f.name .. (dis and "  (host)" or ""), x, cyy, dis and T.off or T.text, fs, nil, nil, nil, colKey - x - 10 * k)
-        local kw, kh = 130 * k, rh - 7 * k
-        local ky = y + 3.5 * k
+    local rh, kh = 36 * k, 26 * k
+    local top, bottom = cy + 40 * k, cy + ch - 86 * k
+    M.scrollMax = math.max(0, #BINDABLE * rh + 8 * k - (bottom - top))
+    M.scrollTo(M.scroll)
+    G.clip = { top, bottom }
+    local y = top + 4 * k - M.scroll
+    for i, f in ipairs(BINDABLE) do
+        local cyy, ky = y + rh * 0.5, y + (rh - kh) * 0.5
+        local dis, bound = f.host and not M.auth, isBound(f.id)
+        local hv = hov(cx, y, cw - 26 * k, rh)
+        if hv then gRect(cx + 8 * k, y + 1, cw - 34 * k, rh - 2, T.ctrl, 0.35, 2 * k) end
+        if i > 1 then gRect(x, y, right - x, 1, T.cardEdge, 1) end
+        gText(f.name .. (dis and "  (host)" or ""), x, cyy, dis and T.off or (hv and T.white or T.text), fs, nil, nil, nil, colKey - x - 10 * k)
+        local kw = 116 * k
         local capturing = (M.capture == f.id)
         local startCapture = function() if M.capture == f.id then M.capture = nil else M.capture = f.id end end
         local foc = focusable(colKey, ky, kw, kh, function(dir) if dir ~= -1 then startCapture() end end)
         gCell(colKey, ky, kw, kh, capturing or foc, hov(colKey, ky, kw, kh), k)
         local blink = (math.floor(os.clock() * 2) % 2 == 0)
         local klbl = capturing and (blink and "Press a key..." or "") or keyLabel(S["key_" .. f.id])
-        gText(klbl, colKey + kw * 0.5, ky + kh * 0.5, capturing and T.green or (isBound(f.id) and T.text or T.off), sfs, 0.5, 0.5, isBound(f.id), kw - 8 * k)
+        gText(klbl, colKey + kw * 0.5, cyy, capturing and T.green or (bound and T.text or T.off), cfs, 0.5, 0.5, bound, kw - 8 * k)
         hit(colKey, ky, kw, kh, startCapture)
-        local mw = 70 * k
-        for i, lbl in ipairs({ "Toggle", "Hold" }) do
-            local bx = colMode + (i - 1) * (mw + 6 * k)
-            local sel = (S["kmode_" .. f.id] == i)
+        local mw = 68 * k
+        for m, lbl in ipairs({ "Toggle", "Hold" }) do
+            local bx = colMode + (m - 1) * (mw + 6 * k)
+            local sel = (S["kmode_" .. f.id] == m)
             gCell(bx, ky, mw, kh, sel, hov(bx, ky, mw, kh), k)
-            gText(lbl, bx + mw * 0.5, ky + kh * 0.5, sel and T.green or T.dim, sfs, 0.5, 0.5, nil, mw - 6 * k)
-            hit(bx, ky, mw, kh, function() S["kmode_" .. f.id] = i; saveSoon() end)
+            gText(lbl, bx + mw * 0.5, cyy, sel and T.green or T.dim, cfs, 0.5, 0.5, nil, mw - 6 * k)
+            hit(bx, ky, mw, kh, function() S["kmode_" .. f.id] = m; saveSoon() end)
         end
         focusable(colMode, ky, mw * 2 + 6 * k, kh, function() S["kmode_" .. f.id] = (S["kmode_" .. f.id] == 1) and 2 or 1; saveSoon() end)
+        -- in the keybind panel or not; pale while the feature has no key
+        local show, tw, th = S["kshow_" .. f.id], 36 * k, 18 * k
+        local flip = function() S["kshow_" .. f.id] = not S["kshow_" .. f.id]; saveSoon() end
+        local fs2 = focusable(colShow, ky, tw, kh, flip)
+        local p, kn = M.tween("ks" .. f.id, show and 1 or 0, 22), th - 6 * k
+        gRect(colShow, cyy - th * 0.5, tw, th, show and (bound and T.green or T.greenDk) or ((fs2 or hov(colShow, ky, tw, kh)) and T.ctrlHov or T.ctrl), 1, 3 * k)
+        gRect(colShow + 3 * k + p * (tw - kn - 6 * k), cyy - kn * 0.5, kn, kn, show and T.field or T.knobOff, 1, 2 * k)
+        if fs2 then gRect(colShow, cyy + th * 0.5 + 2 * k, tw, 2 * k, T.green, 1) end
+        hit(colShow - 4 * k, ky, tw + 8 * k, kh, flip)
         local st, on = bindStateText(f)
-        gRect(colMode + mw * 2 + 22 * k, cyy - 3 * k, 6 * k, 6 * k, on and T.green or T.off, 1, 1 * k)
-        gText(st, colState, cyy, on and T.green or T.dim, sfs, 1, 0.5, true, colState - colMode - mw * 2 - 36 * k)
+        gRect(colShow + tw + 18 * k, cyy - 3 * k, 6 * k, 6 * k, on and T.green or T.off, 1, 1 * k)
+        gText(st, colState, cyy, on and T.green or T.dim, cfs, 1, 0.5, true, colState - colShow - tw - 32 * k)
         y = y + rh
     end
+    G.clip, M.focusMove = nil, nil
+    gRect(x, bottom, cw - 36 * k, 1, T.cardEdge, 1)
+    if M.scrollMax > 0 then M.bar(cx + cw - 18 * k, top + 6 * k, bottom - top - 12 * k, k) end
+    y = bottom + 6 * k
     if M.capture then                                            -- keys that can't be pressed here: click them
         local cols, gap = 8, 4 * k
         local bw, bh = (cw - 36 * k - gap * 7) / cols, 20 * k
@@ -5944,7 +5973,9 @@ local function renderMenu(now)
     local W, Hmax, side, head, foot = 960 * k, 850 * k, 184 * k, 74 * k, 34 * k
     if not G.wx then G.wx, G.wy = 80, 80 end
     local tabId = TABS[M.tab].id
-    local cards, wantH = nil, Hmax
+    local least = (92 + #TABS * 46 + 70) * k                     -- the tab names must fit
+    local most = math.max(least, math.min(Hmax, (Cam.h or 1080) / (Cam.scale or 1) - 40))      -- never taller than the screen
+    local cards, wantH = nil, tabId == "keys" and most or Hmax
     M.scrollMax = 0
     if tabId ~= "keys" and tabId ~= "items" then
         cards = cardsFor(tabId)
@@ -5954,8 +5985,6 @@ local function renderMenu(now)
             col[i] = col[i] + cardHeight(c) * k + 14 * k
         end
         M.fullH = (head + math.max(col[1], col[2]) + foot) / k + 32
-        local least = (92 + #TABS * 46 + 70) * k                 -- the tab names must fit
-        local most = math.max(least, math.min(Hmax, (Cam.h or 1080) / (Cam.scale or 1) - 40))      -- never taller than the screen
         local full = head + 32 * k + math.max(col[1], col[2]) + foot
         wantH = clamp(full, least, most)
         M.scrollMax = math.max(0, full - wantH)
@@ -6042,13 +6071,7 @@ local function renderMenu(now)
             colY[i] = colY[i] + h + gap
         end
         G.clip, M.focusMove = nil, nil
-        if bar then                                              -- scroll bar: a click jumps there
-            local bx, by, bh = x0 + W - 18 * k, top + 8 * k, bottom - top - 16 * k
-            local size = math.max(24 * k, bh * bh / (bh + M.scrollMax))
-            gRect(bx, by, 8 * k, bh, T.field, 1, 2 * k)
-            gRect(bx, by + (bh - size) * M.scroll / M.scrollMax, 8 * k, size, hov(bx - 6 * k, by, 20 * k, bh) and T.green or T.ctrlHov, 1, 2 * k)
-            hit(bx - 6 * k, by, 20 * k, bh, function() M.scrollTo(clamp((Mouse.y - by - size * 0.5) / math.max(1, bh - size), 0, 1) * M.scrollMax) end)
-        end
+        if bar then M.bar(x0 + W - 18 * k, top + 8 * k, bottom - top - 16 * k, k) end
     end
     G.alpha = vis
 
