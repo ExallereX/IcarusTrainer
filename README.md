@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.20.3** fix: Unjam counted one round too many for the host (most likely an attachment that lies in the same place), so it still did nothing. Log: the line "is at 0 %" for effects is gone as a client, the number is never sent there. Not run in game yet.
 - **0.20.2** fix: Unjam read the wrong number for the host (always 0) and therefore did nothing. The rounds are now read from the inventory that is linked to the gun. Not run in game yet.
 - **0.20.1** Weapons > "Unjam: keep the magazine in step (client)", on by default: when your side and the host count a different number of rounds for more than a second, your side takes the host's number. Logs every jam (`gun:`). The cause is not proven yet. Not run in game yet.
 - **0.20.0** Combat > Rifle list: writes every effect, talent (with your rank), attachment, item, ammo and gun with a stat that could matter for rifles into `rifle_stats.txt`. Only reads the game's tables, sends nothing. Not run in game yet.

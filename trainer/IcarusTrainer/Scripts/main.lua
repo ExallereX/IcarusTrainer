@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.20.2"
+local VERSION = "0.20.3"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -4511,7 +4511,7 @@ end
 -- takes the host's number: a plain field, no game call. Only after both were seen equal at 3 different numbers.
 -- Only numbers are kept.
 ------------------------------------------------------------------------------
-UI.JAM = { next = 0, n = 0, off = 1 }
+UI.JAM = { next = 0, n = 0, base = {} }
 function UI.JAM.dyn(item, what)                                  -- one number of an item, nil when it has none
     local v
     for _, d in ipairs(toList(item.ItemDynamicData)) do
@@ -4526,15 +4526,21 @@ function UI.JAM.rounds(me)                                       -- what lies in
     if not id or not gs or not UI.isA(gs, className(gs), "IcarusGameStateSurvival") then return nil, id end
     local mg = UI.sub(gs, "InventoryContainerManager")
     local list = mg and mg.Inventories
-    local k = id + UI.JAM.off                                    -- 1: the game counts from 0, Lua from 1
+    local k = id + 1                                             -- the game counts from 0, Lua from 1 (log 27 Dec, 0.20.2)
     if not list or k < 1 or k > #list then return nil, id, list and #list end
     local inv = unwrap(list[k])
     if not valid(inv) then return nil, id, #list end
-    local sum = 0
-    for _, s in ipairs(toList(inv.Slots.Slots)) do
-        if UI.row(s.ItemData, "ItemStaticData") then sum = sum + (UI.JAM.dyn(s.ItemData, 7) or 1) end
+    local sum, what = 0, {}
+    for i, s in ipairs(toList(inv.Slots.Slots)) do
+        local n = UI.row(s.ItemData, "ItemStaticData")
+        if n then
+            local c = UI.JAM.dyn(s.ItemData, 7)
+            what[#what + 1] = i .. ") " .. n .. " x" .. tostring(c)
+            -- an attachment lies in there too and made it one round too many (log 27 Dec: 3 against 2, 16 against 15)
+            if c and not n:find("Attachment", 1, true) then sum = sum + c end
+        end
     end
-    return sum, id, #list
+    return sum, id, #list, table.concat(what, ", ")
 end
 function UI.JAM.read(me)
     local L, name, key = UI.GUN.parts(me)
@@ -4543,9 +4549,9 @@ function UI.JAM.read(me)
     r.own = tonumber(L.ammo.LocalCurrentAmmo)
     r.load, r.auto = UI.yes(L.ammo.Reloading), UI.yes(L.ammo.AwaitingAutoReload)
     r.want, r.fire, r.last = UI.yes(L.fire.WantsFire), UI.yes(L.fire.IsFiring), tonumber(L.fire.LastFireTime)
-    local ok, a, b, c = pcall(UI.JAM.rounds, me)
-    if ok then r.host, r.id, r.of = a, b, c else r.err = tostring(a):gsub("%s+", " ") end
-    logOnce("jamlink" .. name .. tostring(r.host ~= nil), "gun: %s, magazine is inventory %s of %s, rounds there %s, own side %s%s", name, tostring(r.id), tostring(r.of), tostring(r.host), tostring(r.own), r.err and ", " .. r.err or "")
+    local ok, a, b, c, e = pcall(UI.JAM.rounds, me)
+    if ok then r.host, r.id, r.of, r.what = a, b, c, e; if a then r.host = a - (UI.JAM.base[key] or 0) end else r.err = tostring(a):gsub("%s+", " ") end
+    logOnce("jamlink" .. name .. tostring(r.host ~= nil), "gun: %s, magazine is inventory %s of %s, rounds there %s, own side %s%s, slots: %s", name, tostring(r.id), tostring(r.of), tostring(r.host), tostring(r.own), r.err and ", " .. r.err or "", tostring(r.what))
     return r, L
 end
 function UI.JAM.say(r) return string.format("own side %s, host %s, reloading %s, waits for reload %s, trigger %s, firing %s", tostring(r.own), tostring(r.host), tostring(r.load), tostring(r.auto), tostring(r.want), tostring(r.fire)) end
@@ -4554,7 +4560,7 @@ function UI.JAM.tick(me, now)
     local J = UI.JAM
     if not S.gunSync or not me or hasAuth(me) then J.G = nil; return end
     if now < J.next then return end
-    J.next = now + 0.15
+    J.next = now + 0.2
     local r, L = J.read(me)
     local G = J.G
     if G and (not r or r.key ~= G.key) then                      -- put away: how it stood, putting it away is the user's way out
@@ -4568,10 +4574,22 @@ function UI.JAM.tick(me, now)
     if r.own ~= p.own or r.host ~= p.host or r.load ~= p.load or r.last ~= p.last or r.fire ~= p.fire then G.at, G.stuck = now, nil end
     if val("worldSpeed") ~= 1 then G.fast = now end
     if not r.own or not r.host then return end
+    -- always the same distance while the number of rounds changes: something else lies in there, not a jam
+    if G.ok < 3 and r.own ~= r.host and not r.load and now - G.at > 0.4 then
+        local d = r.host - r.own
+        if G.d ~= d then G.d, G.dn, G.ds = d, 0, {} end
+        if not G.ds[r.own] then G.ds[r.own], G.dn = true, G.dn + 1 end
+        if G.dn >= 3 then
+            J.base[r.key] = (J.base[r.key] or 0) + d
+            J.log("gun: %s, host always %+d, taken into account (slots: %s)", r.name, d, tostring(r.what))
+            G.d, G.same, G.ok = nil, {}, 0
+            return
+        end
+    end
     if r.own == r.host then
         if not G.same[r.own] then
             G.same[r.own], G.ok = true, G.ok + 1
-            if G.ok == 3 then J.sure = true; logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
+            if G.ok == 3 then logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
         end
         if G.fix then J.log("gun: back in step at %d", r.own); G.fix = nil end
         G.a = r.own
@@ -4580,13 +4598,6 @@ function UI.JAM.tick(me, now)
     end
     if now - G.at < 1.2 or r.load or r.want or G.stuck then return end
     G.stuck = true                                               -- once per jam
-    if G.ok == 0 and not J.sure then                             -- never seen equal: maybe the numbers are counted the other way
-        J.off = 1 - J.off
-        logOnce("jamoff" .. J.off, "gun: %s, both counts differ (%s), looking at the neighbour", r.name, J.say(r))
-        G.at, G.stuck = now, nil
-        if (J.turns or 0) >= 6 then G.stuck = true else J.turns = (J.turns or 0) + 1 end
-        return
-    end
     J.log("gun: %s out of step for 1.2 s: %s; since they last agreed (%s) own side %s, host %s; game speed changed %s", r.name, J.say(r), tostring(G.a), G.a and tostring(r.own - G.a) or "?", G.a and tostring(r.host - G.a) or "?",
         G.fast and string.format("%.0f s ago", now - G.fast) or "no")
     if G.ok >= 3 and r.host >= 0 and (G.fixes or 0) < 20 then
@@ -4594,7 +4605,7 @@ function UI.JAM.tick(me, now)
         pcall(function() L.ammo.LocalCurrentAmmo = math.floor(r.host) end)
     end
 end
-function UI.JAM.leave() UI.JAM.G = nil end                       -- world change, no game call
+function UI.JAM.leave() UI.JAM.G, UI.JAM.base = nil, {} end                       -- world change, no game call
 ------------------------------------------------------------------------------
 -- Durability: the game's own request Cheat_SetDurabilityOnFocusedItem(value) on the network proxy. It is made in
 -- Blueprint like the teleport request that a server accepts from a client (0.4.0), and it only knows the item in
@@ -5665,7 +5676,7 @@ function UI.FX.tick(pc, me, now)
         end
         if m.look and e and now >= m.look then                   -- as strong as before? the server may add bonuses of its own
             m.look = nil
-            logOnce("fxstrong" .. rn .. e.now, "effects: %s is at %d %%, before %s %%", rn, e.now, tostring(m.want))
+            if F.auth then logOnce("fxstrong" .. rn .. e.now, "effects: %s is at %d %%, before %s %%", rn, e.now, tostring(m.want)) end  -- a client always reads 0
             if m.want and e.now > 0 and math.abs(e.now - m.want) > 1 then m.eff = clamp(math.floor(m.eff * m.want / e.now + 0.5), 1, 1000) end
         end
         if not F.auth and not (m.at and now < m.at) then

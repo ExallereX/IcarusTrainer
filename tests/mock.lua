@@ -192,8 +192,10 @@ function E.setup()
     E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)
     E.gunMag = { PropertyType = 7, Value = 5 }; E.gun.ItemData = { ItemDynamicData = arr({ { PropertyType = 3, Value = 0 }, { PropertyType = 6, Value = 100 }, { PropertyType = 13, Value = 2 } }), ItemStaticData = { RowName = str("Rifle") } }
     do  -- the rounds lie in inventory 2 (counted from 0); 1 is empty, 3 belongs to somebody else
-        local function inv(n, d) return U({ Slots = { Slots = arr({ { ItemData = { ItemStaticData = { RowName = str(n) }, ItemDynamicData = arr({ d }) } } }) } }, "Inventory") end
-        E.magInv = inv("AssaultRifle_Round", E.gunMag)
+        local function slot(n, d) return { ItemData = { ItemStaticData = { RowName = str(n) }, ItemDynamicData = arr({ d }) } } end
+        local function inv(n, d, more) return U({ Slots = { Slots = arr({ slot(n, d), more }) } }, "Inventory") end
+        E.magMore = slot("Rifle_Attachment_Accuracy_2", { PropertyType = 7, Value = 1 })
+        E.magInv = inv("AssaultRifle_Round", E.gunMag, E.magMore)
         E.containers = { inv("Wood", { PropertyType = 7, Value = 50 }), U({ Slots = { Slots = arr({}) } }, "Inventory"), E.magInv, inv("Stone", { PropertyType = 7, Value = 9 }) }
     end
     E.gunAmmo.Reloading, E.gunAmmo.AwaitingAutoReload, E.gunFire.WantsFire, E.gunFire.IsFiring = false, false, false, false

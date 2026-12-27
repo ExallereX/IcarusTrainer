@@ -631,6 +631,12 @@ do
     F.WantsFire = false; A.Reloading = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed during a reload")
     A.Reloading = false; E.tick(40); check(A.LocalCurrentAmmo == 0, "still jammed: " .. A.LocalCurrentAmmo); check(E.logHas("since they last agreed %(2%) own side %-1, host %-2"), "who fired what is missing"); check(E.logHas("back in step at 0"), "no result")
     M.Value = 1; E.tick(3); E.inHand = nil; E.tick(5); check(E.logHas("put away with own side 0, host 1"), "state when put away"); E.inHand = E.gun
+    -- something unknown in the gun that is no round: always one more, that is no jam
+    T.UI.JAM.leave(); E.magMore.ItemData.ItemStaticData.RowName = E.str and E.str("Rifle_Module") or { ToString = function() return "Rifle_Module" end }
+    E.tick(40)                                                  -- the gun is in the hand again
+    for _, n in ipairs({ 10, 9, 8, 7 }) do both(n); E.tick(12) end
+    check(A.LocalCurrentAmmo == 7, "one more in the gun taken for a jam: " .. A.LocalCurrentAmmo); check(E.logHas("host always %+1, taken into account"), "distance not learned")
+    both(6); both(5); both(4); A.LocalCurrentAmmo, M.Value = 1, 0; E.tick(60); check(A.LocalCurrentAmmo == 0, "real jam not cleared after that: " .. A.LocalCurrentAmmo)
     S.gunSync = false; A.LocalCurrentAmmo = 3; E.tick(60); check(A.LocalCurrentAmmo == 3, "works although switched off"); S.gunSync = true
     E.AUTH = true; E.tick(60); check(A.LocalCurrentAmmo == 3, "works as host"); check(not errors(), tostring(errors()))
     A.LocalCurrentAmmo, M.Value = 5, 5; E.inHand = nil; E.tick(10)
