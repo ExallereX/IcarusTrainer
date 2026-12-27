@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.1"
+local VERSION = "0.19.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -5425,7 +5425,7 @@ function UI.FX.read(me)                                          -- what is on y
             local rn = UI.row(c, "DataRowHandleNew")
             local i = rn and UI.FX.row(rn)
             if i then
-                local e = { c = c, rn = rn, i = i, left = tonumber(c.RemainingTime) or 0, life = tonumber(c.ModifierLifetime) or 0, eff = tonumber(c.InitialEffectivenessModifier) or 0 }
+                local e = { c = c, rn = rn, i = i, left = tonumber(c.RemainingTime) or 0, life = tonumber(c.ModifierLifetime) or 0, now = tonumber(c.CachedFinalEffectiveness) or 0 }
                 pcall(function() e.dt = c.DataRowHandleNew.DataTableName:ToString() end)
                 pcall(function() e.ptr = c.DataRowHandleNew.DataTablePtr end)      -- UE4SS hands out its own copy (table index), not the component's memory
                 L[#L + 1] = e
@@ -5454,11 +5454,15 @@ function UI.FX.remove(me, e, now)
     logOnce("fxrem" .. e.rn, "effects: asked to remove %s (%s), %.0f s left", e.rn, e.i.name, e.left)
 end
 function UI.FX.renew(me, m, now, e)                              -- e = the running effect, nil when it has just ended
+    -- strength in percent. The value the effect was started with reads 0 on a client, and 0 gives an effect of 0 % (log 27 Dec),
+    -- so 100 is sent; what the effect shows afterwards is compared with the first one (UI.FX.tick).
     local F = UI.FX
     m.n, m.at, m.was = (m.n or 0) + 1, now + 4, m.left
     logOnce("fxadd" .. m.rn .. tostring(e ~= nil), "effects: asking to renew %s (%s), %.0f s left, full time %.0f s, strength %d, merge %s", m.rn, m.i.name, m.left, m.life, m.eff, tostring(m.i.merge))
     -- never put the component's own handle in here: a struct inside a table crashes UE4SS (27 Dec, 0.19.0), so it is built from its fields
     local h = { DataTablePtr = m.ptr, RowName = FName(m.rn), DataTableName = FName(m.dt) }
+    -- merge 1 (longest duration) ignores a second one of the same length, so the old one goes first, in the same moment
+    if e and m.i.merge == 1 then F.ask(function(px) px:Proxy_RemoveModifier(me, e.c.DataRowHandleNew) end, "make room", now) end
     F.ask(function(px) px:Proxy_AddModifier(me, { Modifier = h, ModifierLifetime = m.life, ModifierEffectiveness = m.eff }) end, "renew", now)
 end
 function UI.FX.tick(pc, me, now)
@@ -5480,7 +5484,7 @@ function UI.FX.tick(pc, me, now)
         if e.i.vis and F.BAD[e.i.type] and (S.fxClean or F.once) then F.remove(me, e, now)
         elseif e.i.vis and e.i.type == 0 and S.fxKeep and e.dt and e.life >= 60 and e.left > 0 and not e.rn:find("^Wet") then
             local m = F.mem[e.rn]
-            if not m or not seen[e.rn] and e.left > m.left + 5 and not m.at then m = { rn = e.rn, i = e.i, life = math.min(e.life, 36000), eff = e.eff, dt = e.dt, ptr = e.ptr }; F.mem[e.rn] = m end
+            if not m or not seen[e.rn] and e.left > m.left + 5 and not m.at then m = { rn = e.rn, i = e.i, life = math.min(e.life, 36000), eff = 100, want = e.now > 0 and e.now or nil, dt = e.dt, ptr = e.ptr }; F.mem[e.rn] = m end
             if F.auth then                                       -- host: the clock itself
                 m.top = math.max(m.top or 0, e.left)
                 if e.left < m.top - 0.5 then
@@ -5489,6 +5493,7 @@ function UI.FX.tick(pc, me, now)
                 end
             end
             if not seen[e.rn] or e.left > m.left then m.left, m.e = e.left, e end
+            m.want = m.want or (m.n == nil and e.now > 0 and e.now or nil)
             seen[e.rn] = true
         end
     end
@@ -5498,11 +5503,16 @@ function UI.FX.tick(pc, me, now)
         m.e = nil                                                -- never keep the component
         if m.at and seen[rn] and m.left > m.was + 5 then         -- renewed
             logOnce("fxgot" .. rn, "effects: %s renewed, %.0f s left", rn, m.left)
-            m.n, m.at = 0, nil
+            m.n, m.at, m.look = 0, nil, now + 3
+        end
+        if m.look and e and now >= m.look then                   -- as strong as before? the server may add bonuses of its own
+            m.look = nil
+            logOnce("fxstrong" .. rn .. e.now, "effects: %s is at %d %%, before %s %%", rn, e.now, tostring(m.want))
+            if m.want and e.now > 0 and math.abs(e.now - m.want) > 1 then m.eff = clamp(math.floor(m.eff * m.want / e.now + 0.5), 1, 1000) end
         end
         if not F.auth and not (m.at and now < m.at) then
             -- a refreshed effect can be asked for early; one that stacks would stand there twice, so at the last moment
-            if e and m.left <= ((m.i.merge == 1 or m.i.merge == 2) and 15 or 3) then
+            if e and m.left <= (m.i.merge == 2 and 15 or 3) then
                 if (m.n or 0) < 2 then F.renew(me, m, now, e) end
             elseif not e then
                 if m.left > 20 or (m.n or 0) >= 4 then           -- taken away by the game, or the server does not do it

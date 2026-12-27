@@ -1281,13 +1281,19 @@ do
     -- client: renewed near the end, once per run, for ever
     E.AUTH = false; clean(); S.fxOk = false; S.fxKeep = true; E.addFx("Food_Stew", 100); E.addFx("Stackfood", 90); E.addFx("Sheltered", 20); E.addFx("Hidden_Debuff", 500); E.fxDef.Wet = { 0, 1, true }; E.addFx("Wet", 120)
     run(300); check(has("Food_Stew") and has("Stackfood"), "effect ran out"); check(not has("Sheltered") and not has("Wet"), "short effect or wetness kept")
-    local a, b = 0, 0; for _, q in ipairs(E.fxAsk) do if q == "+Food_Stew" then a = a + 1 elseif q == "+Stackfood" then b = b + 1 else check(false, "asked for " .. q) end end
+    local a, b = 0, 0; for _, q in ipairs(E.fxAsk) do if q == "+Food_Stew" then a = a + 1 elseif q == "+Stackfood" then b = b + 1 elseif q ~= "-Food_Stew" then check(false, "asked for " .. q) end end
+    check(has("Food_Stew").CachedFinalEffectiveness == 100 and has("Stackfood").CachedFinalEffectiveness == 100, "renewed too weak: " .. has("Food_Stew").CachedFinalEffectiveness)
     check(a >= 3 and a <= 5 and b >= 3 and b <= 5, "requests: " .. a .. ", " .. b); check(S.fxOk, "client not counted as safe")
     local n = 0; for _, c in ipairs(E.fx) do if c.rn == "Stackfood" then n = n + 1 end end; check(n <= 2, "stacked up: " .. n)
     -- switched off: they end by themselves
     S.fxKeep = false; run(110); check(not has("Food_Stew") and not has("Stackfood"), "still there after switching off")
+    -- never gone in between, and as strong as before although the server adds 20 % itself
+    clean(); S.fxKeep = true; E.fxBonus = 1.2; E.addFx("Food_Stew", 70, 70, 120); E.addFx("Meat", 70, 70, 90); local gap = 0
+    for _ = 1, 300 * 20 do E.tick(1); E.fxTick(0.05); if not has("Food_Stew") or not has("Meat") then gap = gap + 1 end end
+    check(gap == 0, "effect gone for " .. gap .. " frames"); check(has("Food_Stew").CachedFinalEffectiveness == 120 and math.abs(has("Meat").CachedFinalEffectiveness - 90) <= 1, "strength " .. has("Food_Stew").CachedFinalEffectiveness .. ", " .. has("Meat").CachedFinalEffectiveness)
+    S.fxKeep, E.fxBonus = false, nil
     -- the server ignores it: a few tries, then quiet
-    clean(); E.fxServer = false; S.fxKeep = true; E.addFx("Food_Stew", 70); run(200); check(#E.fxAsk >= 1 and #E.fxAsk <= 5, "tries: " .. #E.fxAsk); check(E.logHas("does not renew Food_Stew"), "log"); S.fxKeep = false; E.fxServer = true
+    clean(); E.fxServer = false; S.fxKeep = true; E.addFx("Food_Stew", 70); run(200); check(#E.fxAsk >= 1 and #E.fxAsk <= 7, "tries: " .. #E.fxAsk); check(E.logHas("does not renew Food_Stew"), "log"); S.fxKeep = false; E.fxServer = true
     -- eaten again or removed by the game: not brought back
     clean(); S.fxKeep = true; E.addFx("Food_Stew", 500); run(5); table.remove(E.fx); run(20); check(#E.fxAsk == 0, "brought back an effect the game took away"); S.fxKeep = false
     -- bad ones: visible debuffs only

@@ -1,4 +1,4 @@
-# IcarusTrainer - features (0.19.1)
+# IcarusTrainer - features (0.19.2)
 
 Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, freecam hold, bones, weak spot names, crosshair teleport. Open: teleport as a client, hit times, shot path. "Check" = the log line that shows whether it works.
 
@@ -18,7 +18,7 @@ Seen working in the log of 25 Dec (solo / host): overlay, ore names, stats, free
 | Info | Crosshair: `chOn` (off), `chStyle`, `chCol`, `chSize`, `chGap`, `chThick`, `chAlpha`, `chEdge`, `chSights` | all | |
 | Combat | `aimAuto` (on): body when the head is too small for the spread at this distance | all | `aim: .. -> body`, `body middle:` |
 | Combat | Head aim point: middle of the head's hit shape (`UI.AIM.shape`), kept inside 80 % of the crit zone's radius | all | `head middle:` |
-| Player | Effects: `fxKeep` (good ones with 60 s or more are renewed), `fxClean` (visible debuffs and radiation), button Remove now; both off | all; host: own clock, client: `Proxy_AddModifier` (untested) / `Proxy_RemoveModifier` (works, 27 Dec) | `effects:` |
+| Player | Effects: `fxKeep` (good ones with 60 s or more are renewed), `fxClean` (visible debuffs and radiation), button Remove now; both off | all; host: own clock, client: `Proxy_AddModifier` (works, 27 Dec; strength fixed in 0.19.2) / `Proxy_RemoveModifier` (works, 27 Dec) | `effects:` |
 | Player | Skinning: `skinMany` (on, up to 4 corpses at once), `skinSpeed` (x1; host / solo, the timer runs on the host) | see left | `miner: skinning` |
 | Info | Minimap: `mapOn` (on), `mapTurn` (on), `mapMarks`, `mapRange` (100 m), `mapSize` (220); `mapPlayers`, `mapAnimals`, `mapOres` (on, independent of Visuals), `mapOther` (on, kinds switched on in Visuals); movable | all | `map` in `perf:` |
 | Weapons | `noRecoil`, `noSpread` (both off): fields of `FirearmData` set to 0, shotgun pellets keep their spread | recoil: all; spread: host / solo | `weapon: no` |
