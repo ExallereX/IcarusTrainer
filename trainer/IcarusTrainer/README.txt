@@ -1,4 +1,4 @@
-IcarusTrainer 0.19.3  -  ICARUS (Steam), needs UE4SS 4.0.0
+IcarusTrainer 0.19.4  -  ICARUS (Steam), needs UE4SS 4.0.0
 
 INSTALL
   Either run IcarusTrainer-Installer.exe, or copy the folder IcarusTrainer to

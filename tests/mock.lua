@@ -357,7 +357,7 @@ function E.setup()
 
     local cam = U({}, "BP_IcarusPlayerCameraManager_C")
     E.camRot = { Pitch = 0, Yaw = 0, Roll = 0 }
-    cam.GetCameraLocation = function() return vec(0, 0, 0) end
+    cam.GetCameraLocation = function() return E.camAt or vec(0, 0, 0) end
     cam.GetCameraRotation = function() return { Pitch = E.camRot.Pitch, Yaw = E.camRot.Yaw, Roll = E.camRot.Roll } end
     cam.GetFOVAngle = function() return 90 end
 

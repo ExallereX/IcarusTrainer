@@ -338,7 +338,7 @@ check(not E.shown():find("START"), "start point although nothing moved")
 E.me.loc = E.vec(0, 900, 0); E.tick(3); check(E.shown():find("START"), "start point missing"); E.me.loc = E.vec(0, 0, 0)
 T.S.freecam = false; E.tick(3)
 check(E.me.inputOn and E.me.BlockInputActions == false and E.pc.ignoreMove == 0, "input not back"); check(not E.shown():find("YOU  "), "marker stays")
-E.pc.PlayerCameraManager.GetCameraLocation = function() return E.vec(0, 0, 0) end
+E.pc.PlayerCameraManager.GetCameraLocation = function() return E.camAt or E.vec(0, 0, 0) end
 -- dead while flying: the controller must not keep ignoring input
 T.S.freecam = true; E.tick(3); E.pc.Pawn = nil; E.tick(5)
 do
@@ -973,6 +973,18 @@ do
     local yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.12, 3000)), 0.35), "ping not counted: " .. yaw)
     S.aimExtra = 100; yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.22, 3000)), 0.35), "extra lead: " .. yaw); S.aimExtra = 0
     E.AUTH = true; E.tick(40); yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.02, 3000)), 0.35), "ping as host: " .. yaw)
+    -- it comes straight at you, or lands from a jump: the line must still go through the animal, not into the ground (user, 27 Dec)
+    E.AUTH = false; E.camAt = E.vec(0, 0, 110)                       -- eyes 110 cm above the middle of the animal
+    for _, c in ipairs({ { 25, 500, -1200, 0, 0 }, { 40, 500, -1200, 0, 0 }, { 40, 250, -1200, 0, 0 }, { 40, 150, -1200, 0, 0 }, { 40, 800, -900, 0, -900 }, { 40, 500, -900, 500, -700 } }) do
+        local ping, d, vx, vy, vz = table.unpack(c)
+        E.me.PlayerState.Ping = ping; w.loc, w.vel = E.vec(d, 0, 0), E.vec(0, 0, 0); E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.tick(60)
+        local flat, cam = E.ctrl.Pitch, T.Cam
+        w.vel = E.vec(vx, vy, vz); E.tick(6)
+        local low = (math.tan(math.rad(flat)) - math.tan(math.rad(E.ctrl.Pitch))) * d      -- how much lower the line is at the animal
+        check(low < 15, string.format("aims into the ground: %.0f cm too low at %d cm, ping %d ms", low, d, ping * 4))
+        if vy > 0 then check(E.ctrl.Yaw > 3, "sideways lead lost: " .. E.ctrl.Yaw) else check(math.abs(E.ctrl.Yaw) < 2, "turned round: " .. E.ctrl.Yaw) end
+    end
+    E.camAt = nil; E.me.PlayerState.Ping = 25; w.vel = nil; E.tick(40)
     -- moved by its animation: the velocity reads 0
     y = -900; w.vel = E.vec(0, 0, 0); E.held.ThumbMouseButton = nil; E.tick(20); E.AUTH = false; E.tick(40); E.held.ThumbMouseButton = true
     for _ = 1, 60 do y = y + 30; w.loc = E.vec(3000, y, 0); E.tick(1) end

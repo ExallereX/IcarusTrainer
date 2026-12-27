@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.19.4** fix: with "Lead, drop and ping" on, the aim went into the ground in front of an animal that came straight at you. Sideways lead is unchanged. Not run in game yet.
 - **0.19.3** creatures that appear are looked for every 0.4 s, also while the long ore search runs (before: every 2 s, and behind the other searches). A message when you aim at a running animal with "Lead, drop and ping" off. Shots at running animals have their own 60 log lines. Not run in game yet.
 - **0.19.2** fix: effects renewed as a client had a strength of 0 % (0.19.1, log of 27 Dec); now 100 %, compared with the strength they had before. Food that ignores a second portion is replaced 3 seconds before it ends instead of coming back after a gap. Not run in game yet.
 - **0.19.1** fix: "Keep good effects running" crashed the game as a client when the first effect was about to end (0.19.0, crash of 27 Dec). Being wet is no longer kept as a good effect. Renewing not run in game yet. Confirmed as a client (user, 27 Dec): removing bad effects, skinning and mining from more than 5 m.

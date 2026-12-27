@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.3"
+local VERSION = "0.19.4"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -3652,6 +3652,22 @@ function UI.AIM.lag(pawn, now)
     end
     return A.ping + S.aimExtra / 1000
 end
+-- How far the animal is moved for the lead: t = flight time of the bullet, lag = ping.
+-- Towards the player only the flight counts, not the ping, and never closer than 2.5 m: the led point came in front of the
+-- animal and, seen from eye height, in the ground; close by it even went past the player (user and test, 27 Dec).
+-- Up at most 30 %, down 15 % of the way along the ground: landing from a jump also pointed into the ground.
+function UI.AIM.ahead(x, y, vx, vy, vz, t, lag)
+    local dx, dy = x - Cam.x, y - Cam.y
+    local d = math.max(1, vlen(dx, dy, 0))
+    dx, dy = dx / d, dy / d
+    local along = vx * dx + vy * dy                              -- < 0 = comes closer
+    local sx, sy = vx - along * dx, vy - along * dy              -- sideways: counts in full
+    local far = along * (along < 0 and t or t + lag)
+    if far < 0 then far = math.max(far, math.min(0, 250 - d)) end
+    local mx, my = sx * (t + lag) + dx * far, sy * (t + lag) + dy * far
+    local cap = 0.3 * vlen(mx, my, 0)
+    return mx, my, clamp(vz * (t + lag), -cap * 0.5, cap)
+end
 function UI.AIM.health(key)
     for _, e in ipairs(ESP.npcs or {}) do if e.key == key and valid(e.actor) then
         local h
@@ -3970,12 +3986,14 @@ function UI.AIM.tick(pc, pawn, now)
     if S.aimLead and SHOT.ctl then                               -- flight time and drop (measured weapon), ping
         lag = A.lag(pawn, now)
         local sp = d and SHOT.force and SHOT.aimForce(d) * d.k or 0
-        local px, py, pz, g = x + vx * lag, y + vy * lag, z + vz * lag, 0
+        local mx, my, mz = A.ahead(x, y, vx, vy, vz, 0, lag)
+        local px, py, pz, g = x + mx, y + my, z + mz, 0
         if sp > 300 then
             for _ = 1, 3 do
                 flight = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 3)
                 g = 490 * d.g * flight * flight
-                px, py, pz = x + vx * (flight + lag), y + vy * (flight + lag), z + vz * (flight + lag) + g
+                mx, my, mz = A.ahead(x, y, vx, vy, vz, flight, lag)
+                px, py, pz = x + mx, y + my, z + mz + g
             end
         end
         x, y, z = px, py, pz
