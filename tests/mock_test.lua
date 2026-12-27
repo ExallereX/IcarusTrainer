@@ -758,6 +758,42 @@ do
     check(pet.HasBeenSkinned == 0 and not asked[3], "own animal skinned")
     -- skinning that never happens: three tries, then left alone
     local w2 = corpse("BP_Wolf_Corpse_C", 3900, 5000); E.byClass.BP_GOAP_Corpse_C = { w2 }; asked = {}; E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty } end; E.inHand = knife; E.tick(900); check(#asked == 3, "tries: " .. #asked)
+    -- several corpses at once; the host's timer can be shortened by the host only; knives from the game's table
+    do
+        local U, I = T.UI.CHOP, T.UI.ITM
+        local function fresh(n) off(); local L = {}; for i = 1, n do L[i] = corpse("BP_Deer_Corpse_C", 3800 + i * 30, 5000); L[i].but = nil end; E.byClass.BP_GOAP_Corpse_C = L; asked = {}; U.single = nil; S.mineOn, S.mineCorpse = true, true; E.inHand = knife; return L end
+        local lim = 1e9
+        E.me.OnInteract = function(self, ty)
+            asked[#asked + 1] = { self.look, ty, E.t }
+            if ty == 1 then self.look.IsSkeleton = 1; return end
+            local n = 0; for _, c in ipairs(E.byClass.BP_GOAP_Corpse_C) do if c.CurrentlyBeingHarvested == 1 then n = n + 1; if n >= lim then c.CurrentlyBeingHarvested, c.due = 0, nil end end end
+            self.look.CurrentlyBeingHarvested, self.look.due = 1, E.t + 3
+        end
+        local function run(n) for _ = 1, n do E.tick(1); for _, c in ipairs(E.byClass.BP_GOAP_Corpse_C) do if c.due and E.t >= c.due then c.HasBeenSkinned, c.CurrentlyBeingHarvested, c.due = 1, 0, nil end end end end
+        local L = fresh(3); run(45); local but = 0; for _, a in ipairs(asked) do if a[2] == 2 then but = but + 1 end end
+        check(but == 3, "not all at once: " .. but); check(U.text():find("Skinning 3 corpses"), U.text()); for _, a in ipairs(asked) do check(a[2] == 2, "loot while skinning") end
+        run(300); for i, c in ipairs(L) do check(c.HasBeenSkinned == 1 and c.IsSkeleton == 1, "corpse " .. i .. " not finished") end; check(not U.single, "single although it works")
+        -- the game stops the first one when a second is asked: back to one at a time, all get done
+        lim = 1; L = fresh(3); run(900); for i, c in ipairs(L) do check(c.HasBeenSkinned == 1, "one at a time: corpse " .. i) end
+        check(U.single and E.logHas("one at a time now"), "fallback"); lim = 1e9
+        S.skinMany = false; L = fresh(2); run(30); check(#asked == 1, "switch: " .. #asked); S.skinMany = true
+        -- speed: host changes the time once, a client never
+        local function dur(c) return U.parts(c)[3].c end
+        S.skinSpeed = 4; L = fresh(1); run(30); check(near(dur(L[1]).BaseSkinningDuration, 0.5, 0.001), "host speed " .. dur(L[1]).BaseSkinningDuration)
+        L = fresh(1); E.me.OnInteract = function(self, ty) asked[#asked + 1] = {} end; run(500); check(#asked >= 2 and near(dur(L[1]).BaseSkinningDuration, 0.5, 0.001), "divided again: " .. dur(L[1]).BaseSkinningDuration)
+        E.AUTH = false; L = fresh(1); run(30); check(#asked == 1 and dur(L[1]).BaseSkinningDuration == 2, "client changed the time"); E.AUTH = true; S.skinSpeed = 1
+        -- knives
+        local tb, li, lo, gi = I.table, I.list, I.load, I.give
+        local eff = { Iron_Knife = 1, Titanium_Knife = 2.5, Metal_Knife = 1.5, Dev_Knife = 99 }
+        I.list = {}; for id in pairs(eff) do I.list[#I.list + 1] = { id = id } end; I.list[#I.list + 1] = { id = "Wood" }; I.load = function() return true end
+        I.table = function(cls) return { FindRow = function(_, n)
+            if cls == nil then return { ItemStaticData = { RowName = E.str(n) } } end
+            if cls == "ItemsStaticTable" then return { ToolDamage = { RowName = E.str(n) } } end
+            return { Skinning_Efficiency = eff[n] } end } end
+        U.kn = nil; L = fresh(1); run(20); check(U.kn and #U.kn == 3 and U.kn[1].id == "Titanium_Knife", "best knife"); check(U.C.knife == 1.5, "knife in hand"); check(U.knifeText():find("In your hand: 1.50") and U.knifeText():find("%(2.50%)"), U.knifeText())
+        local got; I.give = function(id, n) got = id .. n end; U.best(); check(got == "Titanium_Knife1", "button: " .. tostring(got))
+        I.table, I.list, I.load, I.give, U.kn = tb, li, lo, gi, nil; off(); S.mineCorpse = false; E.inHand = nil
+    end
     -- an axe does not mine ore, and the three switches are in the menu
     off(); E.byClass.BP_GOAP_Corpse_C = {}; E.me.loc = E.vec(3700, 1000, 0); E.inHand = axe; E.iron.VoxelState.bIsFullyMined = 0; S.mineOn = true; E.tick(200); check(#log == 0, "ore hit with an axe"); off()
     menu("Visuals"); E.tick(5); check(not E.shown():find("Mine ores"), "miner still in Visuals"); close(); menu("Player"); E.tick(5); local sh = E.shown(); check(sh:find("Auto miner") and sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
@@ -1141,7 +1177,13 @@ do
     check(E.logHas("head middle: BP_NPC_Wolf_Character_C from the hit shape of bone head"), "log")
     -- two parts: the bigger one counts more; a far shape stays inside the crit zone (radius 25)
     mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ { Center = E.vec(4, 0, 0), X = 10, Y = 10, Z = 30 }, { Center = E.vec(8, 0, 0), X = 10, Y = 10, Z = 10 } }) }) }) }, "PhysicsAsset")
-    again(); at("two boxes", lc.X, lc.Y, lc.Z)
+    again(); at("two boxes: the small one does not count", lc.X, lc.Y - 2, lc.Z)
+    -- large deer: skull, a jaw of the same size class, and big antlers outside of the crit zone
+    local function box(x, y, z, a) return { Center = E.vec(x, y, z), X = a, Y = a, Z = a } end
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ box(5, 0, 40, 30), box(6, 0, 1, 10), box(4, 0, -1, 10), box(0, 20, 35, 25), box(9, 0, 0, 3) }) }) }) }, "PhysicsAsset")
+    again(); at("skull without antlers", lc.X, lc.Y, lc.Z); check(E.logHas("skull = 2 of 5 parts"), "log of the parts")
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ box(5, 0, 40, 30), box(0, 20, 35, 25) }) }) }) }, "PhysicsAsset")
+    again(); at("only antlers: middle of the crit zone", lc.X, lc.Y, lc.Z)
     mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { ConvexElems = E.arr({ { ElemBox = { Min = E.vec(50, -5, -5), Max = E.vec(60, 5, 5) } } }) }) }) }, "PhysicsAsset")
     again(); at("kept in the crit zone", lc.X, lc.Y + 20, lc.Z)
     -- aim with the smoothing off ends exactly there

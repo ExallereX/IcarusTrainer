@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.18.0** head aim leaves antlers out (large deer): only big parts inside the crit zone count. Skinning: several corpses at once (goes back to one at a time when the game stops it), skinning speed x1 - x10 for host / solo, button "Get the best knife" and the knives' skinning values from the game's own table. Not run in game yet. Skinning with the auto miner confirmed as working (user, 27 Dec).
 - **0.17.1** tab Keybinds: normal letter size, scroll bar, and a column SHOW that chooses which keys the keybind panel lists. The tab is never taller than the screen. Not run in game yet.
 - **0.17.0** tab Info: keybind panel (every feature with a key and its state, grows with the list, own size, movable) and crosshair (cross, dot or both, colour, length, gap, thickness, dark edge, hidden while aiming with the sights; off by default). Aim at the head now goes to the middle of the head's hit shape, not to the middle of the game's crit zone, but never leaves that zone. Not run in game yet.
 - **0.16.1** minimap: own switches for players, animals, ores (independent of Visuals) and other things; players are bigger and always on top; players and animals move smoothly on it with the ESP off. Not run in game yet.
