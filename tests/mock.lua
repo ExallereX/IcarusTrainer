@@ -31,6 +31,8 @@ E.U = U
 
 local function str(s) return { ToString = function() return s end } end
 E.str = str
+-- UE4SS: FindRow without a name = null pointer = the game is gone. No pcall may hide that.
+function E.rowName(n) if type(n) ~= "string" or n == "" then io.write("FAIL: NATIVE CRASH: FindRow(" .. tostring(n) .. ")\n", debug.traceback(), "\n"); os.exit(1) end end
 function FName(s) return str(s) end
 function FText(s) return { __text = s, ToString = function() return s end } end
 
@@ -416,7 +418,7 @@ function E.setup()
         able[n .. "_I"] = { DisplayName = FText(n == "Wood" and "Oak Log" or (n:gsub("_", " "))), Icon = { __soft = n }, Weight = n == "Wood" and 1500 or 50, MaxStack = n == "Wood" and 100 or 1 }
     end
     E.texture = E.texture or U({}, "Texture2D")
-    local function asset(cls, path, data) return U({ GetFullName = function() return cls .. " " .. path end, FindRow = function(_, n) assert(type(n) == "string"); return data[n] end }, cls) end
+    local function asset(cls, path, data) return U({ GetFullName = function() return cls .. " " .. path end, FindRow = function(_, n) E.rowName(n); return data[n] end }, cls) end
     E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able),
         FieldGuideCategoriesTable = asset("FieldGuideCategoriesTable", "/Game/Mock/D_FG.D_FG", { Tools = { DisplayOrder = 2, DisplayName = FText("Tools & Gear") }, Raw = { DisplayOrder = 1, DisplayName = FText("Raw Materials") } }) }
     E.guide = E.guide or U({ GetCategoryForItem = function(_, h)
@@ -424,7 +426,7 @@ function E.setup()
         if E.guideErr then error("no such function") end
         return row(E.guideEmpty and "None" or n:find("_Pickaxe") and "Tools" or (n:find("Metal") or n == "Wood") and "Raw" or "None") end }, "FieldGuideFunctionLibrary")
     E.items = E.items or U({ GetFullName = function() return "ItemTemplateTable " .. tbl end, GetRowNames = function() E.itemReads = (E.itemReads or 0) + 1; return names end,
-        FindRow = function(_, n) assert(type(n) == "string"); return rows[n] end }, "ItemTemplateTable")
+        FindRow = function(_, n) E.rowName(n); return rows[n] end }, "ItemTemplateTable")
     E.given = {}
     pc.OnServer_AddItem = function(_, r)
         E.given[#E.given + 1] = assert(r.__row, "not a table row")
