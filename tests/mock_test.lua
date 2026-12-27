@@ -758,6 +758,43 @@ do
     check(pet.HasBeenSkinned == 0 and not asked[3], "own animal skinned")
     -- skinning that never happens: three tries, then left alone
     local w2 = corpse("BP_Wolf_Corpse_C", 3900, 5000); E.byClass.BP_GOAP_Corpse_C = { w2 }; asked = {}; E.me.OnInteract = function(self, ty) asked[#asked + 1] = { self.look, ty } end; E.inHand = knife; E.tick(900); check(#asked == 3, "tries: " .. #asked)
+    -- several corpses at once; the host's timer can be shortened by the host only; knives from the game's table
+    do
+        local U, I = T.UI.CHOP, T.UI.ITM
+        local function fresh(n) off(); local L = {}; for i = 1, n do L[i] = corpse("BP_Deer_Corpse_C", 3800 + i * 30, 5000); L[i].but = nil end; E.byClass.BP_GOAP_Corpse_C = L; asked = {}; U.single = nil; S.mineOn, S.mineCorpse = true, true; E.inHand = knife; return L end
+        local lim = 1e9
+        E.me.OnInteract = function(self, ty)
+            asked[#asked + 1] = { self.look, ty, E.t }
+            if ty == 1 then self.look.IsSkeleton = 1; return end
+            local n = 0; for _, c in ipairs(E.byClass.BP_GOAP_Corpse_C) do if c.CurrentlyBeingHarvested == 1 then n = n + 1; if n >= lim then c.CurrentlyBeingHarvested, c.due = 0, nil end end end
+            self.look.CurrentlyBeingHarvested, self.look.due = 1, E.t + 3
+        end
+        local function run(n) for _ = 1, n do E.tick(1); for _, c in ipairs(E.byClass.BP_GOAP_Corpse_C) do if c.due and E.t >= c.due then c.HasBeenSkinned, c.CurrentlyBeingHarvested, c.due = 1, 0, nil end end end end
+        local L = fresh(3); run(45); local but = 0; for _, a in ipairs(asked) do if a[2] == 2 then but = but + 1 end end
+        check(but == 3, "not all at once: " .. but); check(U.text():find("Skinning 3 corpses"), U.text()); for _, a in ipairs(asked) do check(a[2] == 2, "loot while skinning") end
+        run(300); for i, c in ipairs(L) do check(c.HasBeenSkinned == 1 and c.IsSkeleton == 1, "corpse " .. i .. " not finished") end; check(not U.single, "single although it works")
+        -- the game stops the first one when a second is asked: back to one at a time, all get done
+        lim = 1; L = fresh(3); run(900); for i, c in ipairs(L) do check(c.HasBeenSkinned == 1, "one at a time: corpse " .. i) end
+        check(U.single and E.logHas("one at a time now"), "fallback"); lim = 1e9
+        S.skinMany = false; L = fresh(2); run(30); check(#asked == 1, "switch: " .. #asked); S.skinMany = true
+        -- speed: host changes the time once, a client never
+        local function dur(c) return U.parts(c)[3].c end
+        S.skinSpeed = 4; L = fresh(1); run(30); check(near(dur(L[1]).BaseSkinningDuration, 0.5, 0.001), "host speed " .. dur(L[1]).BaseSkinningDuration)
+        L = fresh(1); E.me.OnInteract = function(self, ty) asked[#asked + 1] = {} end; run(500); check(#asked >= 2 and near(dur(L[1]).BaseSkinningDuration, 0.5, 0.001), "divided again: " .. dur(L[1]).BaseSkinningDuration)
+        E.AUTH = false; L = fresh(1); run(30); check(#asked == 1 and dur(L[1]).BaseSkinningDuration == 2, "client changed the time"); E.AUTH = true; S.skinSpeed = 1
+        -- skinning value of the knife in the hand; an item without tool data must not crash the game (0.18.0 did)
+        local tb = I.table
+        local tool = { Metal_Knife = "Metal_Knife_D" }
+        I.table = function(cls) return { FindRow = function(_, n)
+            E.rowName(n)
+            if cls == "ItemsStaticTable" then return n ~= "No_Row" and { ToolDamage = { RowName = E.str(tool[n] or "None") } } or nil end
+            return { Skinning_Efficiency = 1.5 } end } end
+        L = fresh(1); run(20); check(U.C.knife == 1.5, "knife in hand: " .. tostring(U.C.knife))
+        check(U.eff("Knife_Rack") == nil and U.eff("No_Row") == nil and U.eff(nil) == nil and U.eff("") == nil, "item without tool data")
+        I.table = function() return nil end; check(U.eff("Metal_Knife") == nil, "no table"); I.table = tb
+        menu("Player"); T.M.scrollTo(9999); E.tick(5); check(not E.shown():find("best knife") and not E.shown():find("Best knife"), "knife button still there"); close()
+        off(); S.mineCorpse = false; E.inHand = nil
+    end
     -- an axe does not mine ore, and the three switches are in the menu
     off(); E.byClass.BP_GOAP_Corpse_C = {}; E.me.loc = E.vec(3700, 1000, 0); E.inHand = axe; E.iron.VoxelState.bIsFullyMined = 0; S.mineOn = true; E.tick(200); check(#log == 0, "ore hit with an axe"); off()
     menu("Visuals"); E.tick(5); check(not E.shown():find("Mine ores"), "miner still in Visuals"); close(); menu("Player"); E.tick(5); local sh = E.shown(); check(sh:find("Auto miner") and sh:find("Mine ores") and sh:find("Mine trees") and sh:find("Mine corpses"), "switches"); close()
@@ -1141,12 +1178,37 @@ do
     check(E.logHas("head middle: BP_NPC_Wolf_Character_C from the hit shape of bone head"), "log")
     -- two parts: the bigger one counts more; a far shape stays inside the crit zone (radius 25)
     mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ { Center = E.vec(4, 0, 0), X = 10, Y = 10, Z = 30 }, { Center = E.vec(8, 0, 0), X = 10, Y = 10, Z = 10 } }) }) }) }, "PhysicsAsset")
-    again(); at("two boxes", lc.X, lc.Y, lc.Z)
+    again(); at("two boxes: the small one does not count", lc.X, lc.Y - 2, lc.Z)
+    -- large deer: skull, a jaw of the same size class, and big antlers outside of the crit zone
+    local function box(x, y, z, a) return { Center = E.vec(x, y, z), X = a, Y = a, Z = a } end
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ box(5, 0, 40, 30), box(6, 0, 1, 10), box(4, 0, -1, 10), box(0, 20, 35, 25), box(9, 0, 0, 3) }) }) }) }, "PhysicsAsset")
+    again(); at("skull without antlers", lc.X, lc.Y, lc.Z); check(E.logHas("skull = 2 of 5 parts"), "log of the parts")
+    mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { BoxElems = E.arr({ box(5, 0, 40, 30), box(0, 20, 35, 25) }) }) }) }, "PhysicsAsset")
+    again(); at("only antlers: middle of the crit zone", lc.X, lc.Y, lc.Z)
     mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("head", { ConvexElems = E.arr({ { ElemBox = { Min = E.vec(50, -5, -5), Max = E.vec(60, 5, 5) } } }) }) }) }, "PhysicsAsset")
     again(); at("kept in the crit zone", lc.X, lc.Y + 20, lc.Z)
     -- aim with the smoothing off ends exactly there
     mesh.SkeletalMesh.PhysicsAsset = E.null("PhysicsAsset"); mesh.GetSocketLocation = sock; again(); at("empty physics asset", lc.X, lc.Y, lc.Z)
 
+    -- head too small for the spread: body, but only then; the body is the biggest hit shape
+    do
+        local SH, d0 = T.SHOT, e.d
+        mesh.GetSocketLocation = function(m, n) if n:ToString() == "head" then return E.vec(lc.X, lc.Y - 10, lc.Z) end return sock(m, n) end
+        mesh.SkeletalMesh.PhysicsAsset = E.U({ SkeletalBodySetups = E.arr({ body("neck", { SphereElems = E.arr({ { Center = E.vec(0, 0, 0), Radius = 9 } }) }), body("head", { SphereElems = E.arr({ { Center = E.vec(5, 0, 0), Radius = 10 } }) }),
+            body("spine_01", { SphylElems = E.arr({ { Center = E.vec(3, 0, 0), Radius = 30, Length = 60 } }) }) }) }, "PhysicsAsset")
+        local ctl, merge = SH.ctl, ESP.merge; ESP.merge = function() end; SH.tick = SH.tick
+        local deg = 0; AIM.spread = function() return deg end
+        local sp = sock(mesh, E.str("spine_01")); ESP.boneSets = {}
+        local function near2(what, X, Y, Z) local x, y, z = AIM.point(e); check(near(x, X, 0.5) and near(y, Y, 0.5) and near(z, Z, 0.5), string.format("%s: %.1f %.1f %.1f, expected %.1f %.1f %.1f", what, x, y, z, X, Y, Z)) end
+        local part = S.aimPart; S.aimPart = 2; AIM.onBody = nil
+        for _ = 1, 3 do E.tick(1); AIM.point(e, 2) end
+        e.d = 3300; near2("no spread: head", lc.X, lc.Y, lc.Z)
+        deg = 0.55; near2("33 m with sights: body", sp.X, sp.Y + 6, sp.Z); local x = AIM.point(e, 2); check(near(x, lc.X, 0.5), "asked for the head")
+        e.d = 1900; near2("a bit closer: stays on the body", sp.X, sp.Y + 6, sp.Z); e.d = 1500; near2("15 m: head", lc.X, lc.Y, lc.Z); e.d = 1900; near2("19 m from the head: stays", lc.X, lc.Y, lc.Z)
+        e.d = 3300; S.aimAuto = false; near2("switch off", lc.X, lc.Y, lc.Z); S.aimAuto = true
+        S.aimPart = 1; near2("body", sp.X, sp.Y + 6, sp.Z)
+        S.aimPart, AIM.onBody, e.d, ESP.merge = part, nil, d0, merge; mesh.GetSocketLocation = sock; mesh.SkeletalMesh.PhysicsAsset = E.null("PhysicsAsset"); ESP.boneSets = {}; E.tick(3)
+    end
     -- keybind panel
     for k in pairs(S) do if k:sub(1, 4) == "key_" then S[k] = "" end end
     S.keysMenu = false; E.tick(5); check(not HUD.box.keys, "panel without keys"); S.keysMenu = true

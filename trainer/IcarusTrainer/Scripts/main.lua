@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.17.1"
+local VERSION = "0.18.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -64,12 +64,12 @@ local S = {
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
     ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
-    mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
+    mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, skinMany = true, skinSpeed = 1, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
     boostHost = false, bWeight = 0, bMelee = 0, bShot = 0, bDraw = 0, noOver = false, overMin = 1.0, nGWalk = 0, nGRun = 0, nVWalk = 0, nVRun = 0, drawSpeed = 1.0,
     -- aim assist (creatures only)
-    aimOn = false, aimPart = 1, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimExtra = 0, aimWalls = true,
+    aimOn = false, aimPart = 1, aimAuto = true, aimSmooth = 80, aimCone = 12, aimRange = 80, aimLead = true, aimExtra = 0, aimWalls = true,
     -- navigation
     freecam = false, fcSpeed = 10, fcLook = 1.0, tpClient = true, tpAsk = false, tpRange = 500, marksOn = true, markRange = 5000, deathMark = true,
     -- world
@@ -2428,12 +2428,32 @@ function UI.CHOP.interact(me, e, what, P)                        -- like the int
     if not b then return false end
     local ty, dur = b.ty, 0
     if ty == 0 then ty = what == "Butcher" and 2 or 1 end        -- not readable: hold / press
-    if what == "Butcher" then pcall(function() dur = tonumber(b.c.BaseSkinningDuration) or 0 end) end
+    if what == "Butcher" then
+        pcall(function() dur = tonumber(b.c.BaseSkinningDuration) or 0 end)
+        local C = UI.CHOP.C
+        if C and C.auth and dur > 0 then                         -- the timer runs on the host, so only there a shorter time counts
+            C.base = C.base or {}
+            C.base[e.key] = C.base[e.key] or dur
+            local want = C.base[e.key] / clamp(S.skinSpeed, 1, 10)
+            if math.abs(want - dur) > 0.001 then pcall(function() b.c.BaseSkinningDuration = want end); dur = want end
+        end
+    end
     local h, why = PM.mineHit(P, e.a)
     if not h then log("miner: %s", why); return false end
     local okI, err = pcall(function() me:UpdateCachedActiveInteractableHit(h); me:OnInteract(ty) end)
     logOnce("cask" .. what, "miner: %s asked for %s (%s), key type %d, base time %.1f s, distance %.1f m%s", what, e.cn, b.cn, ty, dur, P.d / 100, okI and "" or ", failed: " .. tostring(err))
     return okI, dur
+end
+-- skinning value of the held knife for the log, from the game's own table (item -> ItemsStaticTable -> ToolDamageTable);
+-- the knife itself reads 0 as a client
+function UI.CHOP.eff(static)
+    local I, v = UI.ITM, nil
+    pcall(function()
+        local row = I.at(I.table("ItemsStaticTable"), static)
+        local dmg = row and I.at(I.table("ToolDamageTable"), UI.row(row, "ToolDamage"))
+        v = dmg and tonumber(dmg.Skinning_Efficiency)
+    end)
+    return v
 end
 function UI.CHOP.off(k, msg) S.mineOn = false; saveSoon(); toast("Auto miner disabled: " .. (k == "mineTree" and "tree, " or "corpse, ") .. msg) end
 function UI.CHOP.name(e)
@@ -2454,6 +2474,32 @@ function UI.CHOP.hit(C, me, e, P, n, now)
     PM.hitNext = now + 1 / clamp(S.mineRate, 0.5, 5)
     C.job = { e = e, what = "hit", n = n, t = now, min = PM.hitNext }
 end
+-- Corpses being skinned. Several can run at the same time (each has its own timer on the host). Whether the game lets one
+-- player do that is not known: if one stops while others were asked, it is one at a time until the next start.
+function UI.CHOP.skins(C, now)
+    local U, n = UI.CHOP, 0
+    for key, J in pairs(C.skin or {}) do
+        local e = J.e
+        local gone = U.gone(e)
+        local done = gone or U.yes(e.a, "HasBeenSkinned")
+        local busy = not gone and U.yes(e.a, "CurrentlyBeingHarvested")
+        if busy then J.began, J.quiet = J.began or now, nil elseif J.began then J.quiet = J.quiet or now end
+        local broke = not done and J.quiet and now - J.quiet > 1 or false
+        if not done and not broke and now < J.till then n = n + 1
+        else
+            C.skin[key] = nil
+            logOnce("cskin" .. tostring(done) .. tostring(J.mixed) .. tostring(C.knifeId) .. e.cn, "miner: skinning %s %s after %.1f s (base time %.1f s, knife %s %s, several at once: %s, skinning seen: %s)", e.cn,
+                done and "done" or broke and "STOPPED" or "NOT done", now - J.t, J.dur, tostring(C.knifeId), C.knife and string.format("%.2f", C.knife) or "?", J.mixed and "yes" or "no", J.began and string.format("after %.1f s", J.began - J.t) or "no")
+            if not done and J.mixed then
+                if not U.single then U.single = true; log("miner: skinning several corpses at once does not work here, one at a time now") end
+            elseif not done then
+                C.bad[key] = (C.bad[key] or 0) + 1
+                if C.bad[key] >= 3 then C.skip[key], C.bad[key] = now + 60, 0 end
+            end
+        end
+    end
+    return n
+end
 function UI.CHOP.tick(pc, me, now)
     local U = UI.CHOP
     if not S.mineOn or not S.mineTree and not S.mineCorpse then U.C = nil; return end
@@ -2467,21 +2513,17 @@ function UI.CHOP.tick(pc, me, now)
         S.chopOk, S.chopKick = true, false
         saveSoon(); log("miner as client: still connected 15 s after the first tree / corpse request")
     end
+    local skins = U.skins(C, now)
     local J = C.job
     if J then
         local e = J.e
         local gone = U.gone(e)
-        if J.what == "Butcher" or J.what == "Loot" then
-            local done = gone or U.yes(e.a, J.what == "Butcher" and "HasBeenSkinned" or "IsSkeleton")
-            if not gone and not J.began and U.yes(e.a, "CurrentlyBeingHarvested") then J.began = now end
+        if J.what == "Loot" then
+            local done = gone or U.yes(e.a, "IsSkeleton")
             if not done and now < J.till then return end
             C.job = nil
-            logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s, skinning seen: %s", J.what, e.cn, done and "done" or "NOT done", now - J.t, J.began and string.format("after %.1f s", J.began - J.t) or "no")
-            if J.what == "Loot" then C.looted = C.looted or {}; C.looted[e.key] = true
-            elseif not done then
-                C.bad[e.key] = (C.bad[e.key] or 0) + 1
-                if C.bad[e.key] >= 3 then C.skip[e.key], C.bad[e.key] = now + 60, 0 end
-            end
+            logOnce("cdone" .. J.what .. tostring(done), "miner: %s on %s %s after %.1f s", J.what, e.cn, done and "done" or "NOT done", now - J.t)
+            C.looted = C.looted or {}; C.looted[e.key] = true
             return
         end
         if now < J.min then return end
@@ -2501,10 +2543,15 @@ function UI.CHOP.tick(pc, me, now)
             end
         end
     end
+    if skins > 0 and (skins >= 4 or not S.skinMany or U.single) then return end      -- one at a time
     if now < (PM.hitNext or 0) then return end
     local it
     pcall(function() it = me:GetFocusedItemActor() end)
     local kind = valid(it) and U.tool(it) or nil
+    if kind == "knife" and S.mineCorpse then
+        local st = UI.row(it.ItemData, "ItemStaticData")
+        if st ~= C.knifeId then C.knifeId, C.knife = st, st and U.eff(st) end
+    end
     local x, y, z = actorLoc(me)
     if not x then return end
     local L = {}
@@ -2525,7 +2572,7 @@ function UI.CHOP.tick(pc, me, now)
             local want, what = nil, "hit"
             if e.kind == "corpse" then
                 if e.cn:find("Mount") or e.cn:find("Tame") or e.cn:find("Pet") then want = nil          -- your own animals stay
-                elseif U.yes(e.a, "CurrentlyBeingHarvested") then want = nil
+                elseif C.skin and C.skin[e.key] or U.yes(e.a, "CurrentlyBeingHarvested") then want = nil
                 elseif U.yes(e.a, "IsSkeleton") then want = "pick"
                 elseif U.yes(e.a, "HasBeenSkinned") then
                     if C.looted and C.looted[e.key] then C.why = C.why or "Take the rest out of the corpse, then it can be broken."
@@ -2536,6 +2583,7 @@ function UI.CHOP.tick(pc, me, now)
                 logOnce("clog" .. tostring(s), "miner: log piece %s, still to split: %s", e.cn, tostring(s))
                 if s then want = "axe" end
             else want = "axe" end
+            if skins > 0 and what ~= "Butcher" then want = nil end      -- while skinning only ask for more corpses, nothing else
             local fits = want == "any" or want == kind or want == "pick" and kind == "axe"
             if want and not fits and e.d < S.mineRange * 100 + 300 then
                 C.why = C.why or (want == "knife" and "Corpse: take a knife to skin it." or want == "axe" and "Tree: take an axe." or "Bones: take a pickaxe.")
@@ -2547,7 +2595,12 @@ function UI.CHOP.tick(pc, me, now)
                 if P and what ~= "hit" then
                     local ok, dur = U.interact(me, e, what, P)
                     C.first, C.sent, C.by = C.first or now, now, "mineCorpse"
-                    if ok then C.job = { e = e, what = what, t = now, till = now + (what == "Loot" and 2 or math.max(dur, 1) + 6) }
+                    if ok and what == "Butcher" then
+                        C.skin = C.skin or {}
+                        C.skin[e.key] = { e = e, t = now, dur = dur, till = now + math.max(dur, 1) / clamp(C.knife or 1, 0.2, 1) + 6 }
+                        if skins > 0 then for _, q in pairs(C.skin) do q.mixed = true end end
+                        C.next = now + 0.5                       -- let the server take the first one before the next is asked
+                    elseif ok then C.job = { e = e, what = what, t = now, till = now + 2 }
                     else C.skip[e.key] = now + 60; toast("Corpse: no " .. (what == "Loot" and "loot" or "skinning") .. " part found (see the log)") end
                     return
                 elseif P then
@@ -2575,7 +2628,9 @@ function UI.CHOP.text()
     if not S.mineTree and not S.mineCorpse then return "Trees and corpses: off." end
     if not C then return "Trees: axe. Corpses: knife to skin, pickaxe for the bones. Mind the falling tree." end
     local J = C.job
-    if J and J.what == "Butcher" then return "Skinning, stay here..." end
+    local sk = 0
+    for _ in pairs(C.skin or {}) do sk = sk + 1 end
+    if sk > 0 then return sk == 1 and "Skinning, stay here..." or "Skinning " .. sk .. " corpses, stay here..." end
     if J and J.what == "Loot" then return "Taking the loot..." end
     if J then return string.format("Hitting %s, %d hits so far.", C.lastE, C.hits) end
     return C.why or "No tree or corpse in reach. A tree may only count once you look at it."
@@ -3538,7 +3593,7 @@ function UI.AIM.fired(now)                                       -- for the log:
     pcall(function() ads = UI.yes(getPawn().bIsAiming) end)
     pcall(function() local d = SHOT.ctl.FirearmData; hip, aim = { d.HipAccuracy.X, d.HipAccuracy.Y }, { d.AimAccuracy.X, d.AimAccuracy.Y } end)
     A.proof = { key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
-        S.aimPart >= 2 and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
+        S.aimPart >= 2 and A.onBody ~= A.key and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
 end
 -- how far the bullet's line passes from the point that was aimed at
 function UI.AIM.miss(ray, p)
@@ -3550,6 +3605,24 @@ function UI.AIM.miss(ray, p)
 end
 -- Middle of the head. The head bone sits at its back end and the game's crit zone is not in the middle either (user, 27 Dec).
 -- 1. the shape bullets hit: the body of the head bone in the mesh's PhysicsAsset  2. between head bone and face bones
+function UI.AIM.parts(body)                                      -- the shapes of one bone: { x, y, z, volume }, biggest first
+    local parts = {}
+    local function add(c, v)
+        local x, y, z = tonumber(c.X), tonumber(c.Y), tonumber(c.Z)
+        if x and y and z and v and v > 0 then parts[#parts + 1] = { x, y, z, v } end
+    end
+    local function each(list, fn) pcall(function() for _, s in ipairs(toList(body.AggGeom[list])) do pcall(fn, s) end end) end
+    each("SphereElems", function(s) add(s.Center, 4.19 * s.Radius ^ 3) end)
+    each("SphylElems", function(s) add(s.Center, 3.14 * s.Radius ^ 2 * (s.Length + 1.33 * s.Radius)) end)
+    each("BoxElems", function(s) add(s.Center, s.X * s.Y * s.Z) end)
+    each("ConvexElems", function(s)
+        local a, b = s.ElemBox.Min, s.ElemBox.Max
+        add({ X = (a.X + b.X) / 2, Y = (a.Y + b.Y) / 2, Z = (a.Z + b.Z) / 2 }, (b.X - a.X) * (b.Y - a.Y) * (b.Z - a.Z) * 0.6)
+    end)
+    table.sort(parts, function(p, q) return p[4] > q[4] end)
+    return parts
+end
+function UI.AIM.ball(v) return (v * 0.239) ^ (1 / 3) end         -- radius of a ball with this volume
 function UI.AIM.shape(mesh, set, cn)
     if set.shape ~= nil then return set.shape end
     set.shape = false                                            -- read once per mesh, also when it fails
@@ -3562,22 +3635,10 @@ function UI.AIM.shape(mesh, set, cn)
         if n and n:lower():find("head", 1, true) and (not bn or n == set.head.name or (#n < #bn and bn ~= set.head.name)) then best, bn = b, n end
     end
     if best then
-        local X, Y, Z, V, num = 0, 0, 0, 0, 0
-        local function add(c, v)
-            local x, y, z = tonumber(c.X), tonumber(c.Y), tonumber(c.Z)
-            if x and y and z and v and v > 0 then X, Y, Z, V, num = X + x * v, Y + y * v, Z + z * v, V + v, num + 1 end
-        end
-        local function each(list, fn) pcall(function() for _, s in ipairs(toList(best.AggGeom[list])) do pcall(fn, s) end end) end
-        each("SphereElems", function(s) add(s.Center, 4.19 * s.Radius ^ 3) end)
-        each("SphylElems", function(s) add(s.Center, 3.14 * s.Radius ^ 2 * (s.Length + 1.33 * s.Radius)) end)
-        each("BoxElems", function(s) add(s.Center, s.X * s.Y * s.Z) end)
-        each("ConvexElems", function(s)
-            local a, b = s.ElemBox.Min, s.ElemBox.Max
-            add({ X = (a.X + b.X) / 2, Y = (a.Y + b.Y) / 2, Z = (a.Z + b.Z) / 2 }, (b.X - a.X) * (b.Y - a.Y) * (b.Z - a.Z) * 0.6)
-        end)
-        if V > 0 then
-            set.shape = { f = FName(bn), x = X / V, y = Y / V, z = Z / V }
-            log("head middle: %s from the hit shape of bone %s (%d parts), %.0f cm from the bone", cn, bn, num, vlen(set.shape.x, set.shape.y, set.shape.z))
+        local parts = UI.AIM.parts(best)
+        if #parts > 0 then
+            set.shape = { f = FName(bn), parts = parts, x = parts[1][1], y = parts[1][2], z = parts[1][3], rad = UI.AIM.ball(parts[1][4]) }
+            log("head middle: %s from the hit shape of bone %s (%d parts), %.0f cm from the bone, about %.0f cm in radius", cn, bn, #parts, vlen(set.shape.x, set.shape.y, set.shape.z), set.shape.rad)
             return set.shape
         end
     end
@@ -3594,7 +3655,37 @@ function UI.AIM.shape(mesh, set, cn)
     log("head middle: %s has no hit shape for the head, %s", cn, #face > 0 and "taken from " .. #face .. " face bones" or "the crit zone is used")
     return set.shape
 end
-function UI.AIM.middle(mesh, set, cn)
+-- A head with several parts (large deer: 15) has antlers in it, and they are no head (user, 27 Dec: aim is off there).
+-- Only parts whose middle lies in the crit zone count, and of those only the big ones. Done once per mesh.
+function UI.AIM.skull(s, place, cn, lc, r)
+    s.done = true
+    if #s.parts < 2 then return end
+    local X, Y, Z, V, n, big, t = 0, 0, 0, 0, 0, nil, {}
+    for i, p in ipairs(s.parts) do
+        local x, y, z = place(p[1], p[2], p[3])
+        local d = vlen(x - lc.X, y - lc.Y, z - lc.Z)
+        t[#t + 1] = string.format("%.0f cm3 at %.0f cm", p[4], d)
+        if d <= r then
+            big = big or p[4]                                    -- sorted by size
+            if p[4] >= big * 0.4 then X, Y, Z, V, n = X + p[1] * p[4], Y + p[2] * p[4], Z + p[3] * p[4], V + p[4], n + 1 end
+        end
+    end
+    if V > 0 then s.x, s.y, s.z, s.rad = X / V, Y / V, Z / V, UI.AIM.ball(V) else s.none = true end
+    log("head middle: %s skull = %d of %d parts (size and distance to the crit zone: %s)", cn, n, #s.parts, table.concat(t, ", "))
+end
+function UI.AIM.placer(mesh, bone)                               -- point in the space of a bone -> point in the world
+    local l, k = mesh:GetSocketLocation(bone), mesh:K2_GetComponentScale()
+    local f, q, u = axesOf(mesh:GetSocketRotation(bone))
+    return function(px, py, pz)
+        local a, b, c = px * k.X, py * k.Y, pz * k.Z
+        return l.X + f[1] * a + q[1] * b + u[1] * c, l.Y + f[2] * a + q[2] * b + u[2] * c, l.Z + f[3] * a + q[3] * b + u[3] * c
+    end
+end
+function UI.AIM.place(mesh, s)
+    local ok, x, y, z = pcall(function() return UI.AIM.placer(mesh, s.f)(s.x, s.y, s.z) end)
+    if ok and x and x == x then return x, y, z end
+end
+function UI.AIM.middle(mesh, set, cn, lc, r)
     local s = UI.AIM.shape(mesh, set, cn)
     if not s then return nil end
     local ok, x, y, z = pcall(function()
@@ -3604,15 +3695,63 @@ function UI.AIM.middle(mesh, set, cn)
             for _, f in ipairs(s.face) do local l = mesh:GetSocketLocation(f); X, Y, Z = X + l.X, Y + l.Y, Z + l.Z end
             return (h.X + X / #s.face) / 2, (h.Y + Y / #s.face) / 2, (h.Z + Z / #s.face) / 2
         end
-        local l, k = mesh:GetSocketLocation(s.f), mesh:K2_GetComponentScale()
-        local f, r, u = axesOf(mesh:GetSocketRotation(s.f))
-        local a, b, c = s.x * k.X, s.y * k.Y, s.z * k.Z
-        return l.X + f[1] * a + r[1] * b + u[1] * c, l.Y + f[2] * a + r[2] * b + u[2] * c, l.Z + f[3] * a + r[3] * b + u[3] * c
+        local place = UI.AIM.placer(mesh, s.f)
+        if not s.done and lc and r then UI.AIM.skull(s, place, cn, lc, r) end
+        if s.none then return nil end
+        return place(s.x, s.y, s.z)
     end)
     if ok and x and x == x then return x, y, z end
 end
+-- Middle of the body: the bone with the biggest hit shape, read once per mesh. Birds with long legs and necks (Moa) have the
+-- actor's own point somewhere between them.
+function UI.AIM.body(e)
+    local mesh = UI.sub(e.actor, e.mesh or "Mesh")
+    local set = mesh and ESP.boneSet(mesh)
+    if not set then return nil end
+    if set.body == nil then
+        set.body = false
+        local pa = UI.sub(mesh, "PhysicsAssetOverride") or UI.sub(mesh, "SkeletalMesh", "PhysicsAsset")
+        local bn, big, V
+        for _, b in ipairs(pa and toList(pa.SkeletalBodySetups) or {}) do
+            local n
+            if valid(b) then pcall(function() n = b.BoneName:ToString() end) end
+            local q = n and UI.AIM.parts(b)[1]
+            if q and (not V or q[4] > V) then bn, big, V = n, q, q[4] end
+        end
+        if big then
+            set.body = { f = FName(bn), done = true, x = big[1], y = big[2], z = big[3] }
+            log("body middle: %s = bone %s, about %.0f cm in radius", e.cn, bn, UI.AIM.ball(V))
+        end
+    end
+    if set.body then return UI.AIM.place(mesh, set.body) end
+end
+-- A bullet leaves the barrel up to this many degrees beside the view; the host adds it, the aim can't take it out.
+function UI.AIM.spread()
+    local A, now = UI.AIM, UI.wall()
+    if now >= (A.spreadAt or 0) then
+        A.spreadAt, A.deg = now + 0.2, 0
+        pcall(function()
+            if not SHOT.ctl or not valid(SHOT.ctl) then return end
+            local d = SHOT.ctl.FirearmData
+            local v = UI.yes(getPawn().bIsAiming) and d.AimAccuracy or d.HipAccuracy
+            A.deg = math.max(tonumber(v.X) or 0, tonumber(v.Y) or 0)
+        end)
+    end
+    return A.deg or 0
+end
+-- Is the head too small for the spread at this distance? Below about one hit in four the body is the better target.
+function UI.AIM.small(e, rad)
+    if not S.aimAuto or not rad or rad <= 0 then return false end
+    local R = (e.d or 0) * math.tan(math.rad(clamp(UI.AIM.spread(), 0, 20)))
+    local was = UI.AIM.onBody == e.key
+    local now = rad < R * (was and 0.6 or 0.5)                   -- a bit of play, so it does not jump to and fro
+    if now and not was then UI.AIM.onBody = e.key elseif was and not now then UI.AIM.onBody = nil end
+    if now then logOnce("aimbody" .. e.cn, "aim: %s at %.0f m: head %.0f cm in radius, bullets spread %.0f cm -> body", e.cn, (e.d or 0) / 100, rad, R) end
+    return now
+end
 function UI.AIM.point(e, part)
     local a = e.actor
+    local free = part == nil                                     -- shots through walls ask for the head and get it
     part = part or S.aimPart
     if e.worm then                                               -- head, or the middle between ground and head
         local hx, hy, hz = ESP.wormHead(a, e)
@@ -3635,16 +3774,20 @@ function UI.AIM.point(e, part)
             end
         end
         if set and set.head then
-            local mx, my, mz = UI.AIM.middle(mesh, set, e.cn)
+            local r
+            if lc then pcall(function() r = tonumber(c:GetScaledSphereRadius()) end) end
+            local mx, my, mz = UI.AIM.middle(mesh, set, e.cn, lc, r)
             if mx and lc then                                    -- stay inside the crit zone, else the hit does not count as a headshot
-                local r
-                pcall(function() r = tonumber(c:GetScaledSphereRadius()) end)
                 local d = vlen(mx - lc.X, my - lc.Y, mz - lc.Z)
                 logOnce("headmid" .. e.cn, "head middle: %s is %.0f cm from the middle of the crit zone (radius %s)", e.cn, d, r and string.format("%.0f", r) or "?")
                 if r and r > 0 and d > r * 0.8 then
                     local q = r * 0.8 / d
                     mx, my, mz = lc.X + (mx - lc.X) * q, lc.Y + (my - lc.Y) * q, lc.Z + (mz - lc.Z) * q
                 end
+            end
+            if mx and free and set.shape and UI.AIM.small(e, set.shape.rad) then
+                local bx, by, bz = UI.AIM.body(e)
+                if bx then return bx, by, bz end
             end
             if mx then return mx, my, mz end
         end
@@ -3654,6 +3797,8 @@ function UI.AIM.point(e, part)
             if ok and l and l.X then return l.X, l.Y, l.Z end
         end
     end
+    local bx, by, bz = UI.AIM.body(e)
+    if bx then return bx, by, bz end
     return actorLoc(a)
 end
 function UI.AIM.ok(e) return e.npc and e.beast and not e.deep and e.kind == ESP.K.creature and e.actor and valid(e.actor) and not UI.dying(e.actor) end
@@ -4951,6 +5096,12 @@ function UI.ITM.table(cls)                                       -- looked up by
     end
     return t and valid(t) and t or nil
 end
+-- UE4SS turns a missing name into a null pointer and the game crashes, pcall does not help (crash of 27 Dec, 0.18.0).
+-- Never call FindRow anywhere else.
+function UI.ITM.at(t, id)
+    if t == nil or type(id) ~= "string" or id == "" then return nil end
+    return t:FindRow(id)
+end
 function UI.ITM.tabs()                                           -- template -> static item -> name, picture, weight, stack
     local I = UI.ITM
     local a, b, c = I.table(), I.table("ItemsStaticTable"), I.table("ItemableTable")
@@ -4960,11 +5111,11 @@ function UI.ITM.tabs()                                           -- template -> 
 end
 function UI.ITM.row(id, t)                                       -- the row with name and picture; use it at once, never keep it
     local ok, row = pcall(function()
-        local a = t[1]:FindRow(id)
+        local a = UI.ITM.at(t[1], id)
         local b = a and UI.row(a, "ItemStaticData")
-        local d = b and t[2]:FindRow(b)
+        local d = b and UI.ITM.at(t[2], b)
         local n = d and UI.row(d, "Itemable")
-        return n and t[3]:FindRow(n)
+        return n and UI.ITM.at(t[3], n)
     end)
     return ok and row or nil
 end
@@ -4974,10 +5125,10 @@ UI.ITM.PARTS = { { "Weapons and ammo", "FirearmData", "RangedWeaponData", "AmmoT
     { "Food and medicine", "Consumable" }, { "Building", "Buildable" }, { "Deployables", "Deployable" }, { "Resources", "Resource" } }
 function UI.ITM.sort1(it, t)                                     -- one item: it.guide = field guide row, it.part = by its data
     local I = UI.ITM
-    local a = t[1]:FindRow(it.id)
+    local a = I.at(t[1], it.id)
     local st = a and UI.row(a, "ItemStaticData")
     if not st then return end
-    local d = t[2]:FindRow(st)
+    local d = I.at(t[2], st)
     for _, p in ipairs(d and I.PARTS or {}) do
         for i = 2, #p do if not it.part and UI.row(d, p[i]) then it.part = p[1] end end
     end
@@ -5003,7 +5154,7 @@ function UI.ITM.makeCats()                                       -- all items ar
             c = { id = id, name = UI.pretty(id), n = 0, ord = id == "Other" and 1e9 or 1e6 }
             if useGuide and id ~= "Other" and tab then
                 pcall(function()
-                    local row = tab:FindRow(id)
+                    local row = I.at(tab, id)
                     c.ord = tonumber(row.DisplayOrder) or c.ord
                     local s = row.DisplayName:ToString()
                     if type(s) == "string" and s ~= "" then c.name = s end
@@ -5170,7 +5321,7 @@ function UI.ITM.tick(pc, me, now)
     if J.sent >= J.n then I.done(string.format("%s: %d sent", J.name, J.sent)); return end
     local t = I.table()
     local row, err = nil, "table is gone"
-    if t then local ok, r = pcall(function() return t:FindRow(J.id) end); if ok then row = r else err = r end end
+    if t then local ok, r = pcall(function() return UI.ITM.at(t, J.id) end); if ok then row = r else err = r end end
     if not row then log("items: row %s not readable: %s", J.id, tostring(err)); I.done(J.name .. ": item data not found"); return end
     if not J.w then J.w, J.t = w, now end
     local ok, e = pcall(function() pc:OnServer_AddItem(row) end)
@@ -5363,6 +5514,7 @@ local function cardsFor(id)
             { title = "AIM ASSIST", items = {
                 { t = "toggle", k = "aimOn", label = "Aim at creatures while the key is held" },
                 { t = "seg", k = "aimPart", label = "Aim at", cols = 2, opts = { { 1, "Body" }, { 2, "Head" } } },
+                { t = "toggle", k = "aimAuto", label = "Body when the head is too small to hit" },
                 { t = "slider", k = "aimSmooth", label = "Smoothing", min = 0, max = 97, step = 1, fmt = "%d%%" },
                 { t = "slider", k = "aimCone", label = "Max angle from crosshair", min = 2, max = 60, step = 1, fmt = "%d deg" },
                 { t = "slider", k = "aimRange", label = "Range", min = 10, max = 300, step = 10, fmt = "%d m" },
@@ -5482,6 +5634,8 @@ local function cardsFor(id)
                 { t = "toggle", k = "mineCorpse", label = "Mine corpses" },
                 { t = "slider", k = "mineRange", label = "Range", min = 1, max = 4.5, step = 0.5, fmt = "%.1f m" },
                 { t = "slider", k = "mineRate", label = "Hits per second", min = 0.5, max = 5, step = 0.5, fmt = "%.1f" },
+                { t = "toggle", k = "skinMany", label = "Skin several corpses at once" },
+                { t = "slider", k = "skinSpeed", label = "Skinning speed", min = 1, max = 10, step = 0.5, fmt = "x%.1f", host = true },
                 { t = "text", text = PM.mineText },
                 { t = "text", text = UI.CHOP.text },
             } },
