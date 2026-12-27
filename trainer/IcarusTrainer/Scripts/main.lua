@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.20.0"
+local VERSION = "0.20.1"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -64,7 +64,7 @@ local S = {
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     fxKeep = false, fxClean = false, fxOk = false, fxKick = false,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
-    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
+    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false, gunSync = true,
     mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, skinMany = true, skinSpeed = 1, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
@@ -4504,6 +4504,69 @@ function UI.GUN.text()
 end
 
 ------------------------------------------------------------------------------
+-- Jammed gun as a client (user, 27 Dec): two bullets instead of one, then one round that can't be fired and no reload until
+-- the gun is put away. Idea: your side counts the rounds itself (LocalCurrentAmmo) and is one off the host, whose number
+-- comes with the item (ItemDynamicData, GunCurrentMagSize = 3). When both stay apart while nothing happens, your side takes
+-- the host's number: a plain field, no game call. Only after both were seen equal at 3 different numbers, else the
+-- item's number may mean something else. Only numbers are kept.
+------------------------------------------------------------------------------
+UI.JAM = { next = 0, n = 0 }
+function UI.JAM.read(me)
+    local L, name, key = UI.GUN.parts(me)
+    if not L or L.old or not L.ammo or not L.fire then return nil end
+    local r = { name = name, key = key }
+    r.own = tonumber(L.ammo.LocalCurrentAmmo)
+    r.load, r.auto = UI.yes(L.ammo.Reloading), UI.yes(L.ammo.AwaitingAutoReload)
+    r.want, r.fire, r.last = UI.yes(L.fire.WantsFire), UI.yes(L.fire.IsFiring), tonumber(L.fire.LastFireTime)
+    pcall(function()
+        for _, d in ipairs(toList(me:GetFocusedItemActor().ItemData.ItemDynamicData)) do
+            d = unwrap(d)
+            if tonumber(d.PropertyType) == 3 then r.host = tonumber(d.Value) end
+        end
+    end)
+    return r, L
+end
+function UI.JAM.say(r) return string.format("own side %s, host %s, reloading %s, waits for reload %s, trigger %s, firing %s", tostring(r.own), tostring(r.host), tostring(r.load), tostring(r.auto), tostring(r.want), tostring(r.fire)) end
+function UI.JAM.log(...) local J = UI.JAM; J.n = J.n + 1; if J.n <= 60 then log(...) end end
+function UI.JAM.tick(me, now)
+    local J = UI.JAM
+    if not S.gunSync or not me or hasAuth(me) then J.G = nil; return end
+    if now < J.next then return end
+    J.next = now + 0.15
+    local r, L = J.read(me)
+    local G = J.G
+    if G and (not r or r.key ~= G.key) then                      -- put away: how it stood, putting it away is the user's way out
+        if G.r.own ~= G.r.host or G.r.load or G.r.fire or G.stuck then J.log("gun: %s put away with %s", G.name, J.say(G.r)) end
+        G = nil
+    end
+    if not r then J.G = nil; return end
+    if not G then G = { key = r.key, name = r.name, r = r, at = now, same = {}, ok = 0 }; J.G = G end
+    local p = G.r
+    G.r = r
+    if r.own ~= p.own or r.host ~= p.host or r.load ~= p.load or r.last ~= p.last or r.fire ~= p.fire then G.at, G.stuck = now, nil end
+    if val("worldSpeed") ~= 1 then G.fast = now end
+    if not r.own or not r.host then logOnce("jamno" .. r.name, "gun: %s, magazine not readable: %s", r.name, J.say(r)); return end
+    if r.own == r.host then
+        if not G.same[r.own] then
+            G.same[r.own], G.ok = true, G.ok + 1
+            if G.ok == 3 then logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
+        end
+        if G.fix then J.log("gun: back in step at %d", r.own); G.fix = nil end
+        G.a = r.own
+        if (r.load or r.fire and not r.want) and now - G.at > 8 and not G.stuck then G.stuck = true; J.log("gun: %s hangs for 8 s with %s", r.name, J.say(r)) end
+        return
+    end
+    if now - G.at < 1.2 or r.load or r.want or G.stuck then return end
+    G.stuck = true                                               -- once per jam
+    J.log("gun: %s out of step for 1.2 s: %s; since they last agreed (%s) own side %s, host %s; game speed changed %s", r.name, J.say(r), tostring(G.a), G.a and tostring(r.own - G.a) or "?", G.a and tostring(r.host - G.a) or "?",
+        G.fast and string.format("%.0f s ago", now - G.fast) or "no")
+    if G.ok >= 3 and r.host >= 0 and (G.fixes or 0) < 20 then
+        G.fixes, G.fix = (G.fixes or 0) + 1, true
+        pcall(function() L.ammo.LocalCurrentAmmo = math.floor(r.host) end)
+    end
+end
+function UI.JAM.leave() UI.JAM.G = nil end                       -- world change, no game call
+------------------------------------------------------------------------------
 -- Durability: the game's own request Cheat_SetDurabilityOnFocusedItem(value) on the network proxy. It is made in
 -- Blueprint like the teleport request that a server accepts from a client (0.4.0), and it only knows the item in
 -- the hand. Never more than the item's own maximum.
@@ -6105,6 +6168,7 @@ local function cardsFor(id)
             { title = "RECOIL AND SPREAD", items = {
                 { t = "toggle", k = "noRecoil", label = "No recoil" },
                 { t = "toggle", k = "noSpread", label = "No spread", host = true },
+                { t = "toggle", k = "gunSync", label = "Unjam: keep the magazine in step (client)" },
                 { t = "text", text = "Recoil: also as client. Spread: the host fires the bullet. Shotgun pellets still spread." },
             } },
             { title = "BOW", items = {
@@ -7068,6 +7132,7 @@ function UI.onMapChange(why)
     UI.ITM.leave(os.clock())
     UI.FX.leave(os.clock())
     UI.LST.leave()
+    UI.JAM.leave()
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -7237,6 +7302,7 @@ local function gameTick()
     UI.timed("freecam", FC.tick, pc, pawn, now)
     UI.timed("aim", UI.AIM.tick, pc, pawn, now)
     UI.timed("weapon", UI.GUN.tick, me, now)
+    UI.timed("jam", UI.JAM.tick, me, now)
     UI.timed("repair", UI.FIX.tick, pc, me, now)
     UI.timed("items", UI.ITM.tick, pc, me, now)
     UI.timed("list", UI.LST.tick)

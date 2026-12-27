@@ -618,6 +618,23 @@ do
     S.mineOn, S.mineHitOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; E.inHand = hand; bag.CurrentWeight = w0; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined, E.iron.VoxelState.MinedSpheres = 0, {}; E.tick(200)
 end
 
+-- jammed gun as a client: both counts apart -> own side takes the host's number (user, 27 Dec)
+do
+    local S, A, F, M = T.S, E.gunAmmo, E.gunFire, E.gunMag
+    local function both(n) A.LocalCurrentAmmo, M.Value = n, n; F.LastFireTime = F.LastFireTime + 1; E.tick(6) end
+    E.AUTH = false; E.inHand = E.gun; E.tick(10); check(S.gunSync, "off by default")
+    M.Value = 0; E.tick(60); check(A.LocalCurrentAmmo == 5, "changed before both were ever seen equal"); check(E.logHas("out of step for 1.2 s: own side 5, host 0"), "jam not in the log")
+    both(5); both(4); both(3)
+    F.LastFireTime = F.LastFireTime + 1; A.LocalCurrentAmmo = 2; E.tick(10); check(A.LocalCurrentAmmo == 2, "too early: the host needs a moment"); M.Value = 2; E.tick(10)
+    A.LocalCurrentAmmo, M.Value = 1, 0; F.WantsFire = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed while the trigger is held")
+    F.WantsFire = false; A.Reloading = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed during a reload")
+    A.Reloading = false; E.tick(40); check(A.LocalCurrentAmmo == 0, "still jammed: " .. A.LocalCurrentAmmo); check(E.logHas("since they last agreed %(2%) own side %-1, host %-2"), "who fired what is missing"); check(E.logHas("back in step at 0"), "no result")
+    M.Value = 1; E.tick(3); E.inHand = nil; E.tick(5); check(E.logHas("put away with own side 0, host 1"), "state when put away"); E.inHand = E.gun
+    S.gunSync = false; A.LocalCurrentAmmo = 3; E.tick(60); check(A.LocalCurrentAmmo == 3, "works although switched off"); S.gunSync = true
+    E.AUTH = true; E.tick(60); check(A.LocalCurrentAmmo == 3, "works as host"); check(not errors(), tostring(errors()))
+    A.LocalCurrentAmmo, M.Value = 5, 5; E.inHand = nil; E.tick(10)
+end
+
 -- weapons ---------------------------------------------------------------------------
 do
     local S, F, A = T.S, E.gunFire, E.gunAmmo

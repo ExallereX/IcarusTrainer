@@ -187,6 +187,8 @@ function E.setup()
     E.gunFire.GetLaunchForce = function(self) return self.FirearmData.LaunchForce end
     E.gunAmmo = U({ LocalCurrentAmmo = 5, FirearmData = data(), SetCurrentAmmoCount = function(self, n) self.fills = (self.fills or 0) + 1; self.LocalCurrentAmmo = n end }, "BP_ActionableBehaviour_Firearm_AmmoController_Base_C")
     E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)
+    E.gunMag = { PropertyType = 3, Value = 5 }; E.gun.ItemData = { ItemDynamicData = arr({ { PropertyType = 6, Value = 100 }, E.gunMag }), ItemStaticData = { RowName = str("Rifle") } }
+    E.gunAmmo.Reloading, E.gunAmmo.AwaitingAutoReload, E.gunFire.WantsFire, E.gunFire.IsFiring = false, false, false, false
     E.gun.K2_GetComponentsByClass = function() return arr({ E.gunAmmo, E.gunFire }) end
     E.bow.K2_GetComponentsByClass = function() return arr({ U({}, "BP_ActionableBehaviour_Bow_Block_C"), E.fire }) end
     me.GetFocusedItemActor = function() return E.inHand end
