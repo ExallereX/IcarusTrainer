@@ -108,7 +108,10 @@ E.vec = vec
 local function named(n, cls) return U({ GetFName = function() return str(n) end }, cls) end
 local function row(n) return { RowName = str(n), DataTableName = str("D_Test") } end
 E.row = row
-local function arr(t) return { ForEach = function(self, fn) for i, v in ipairs(t) do fn(i, { get = function() return v end }) end end } end
+local function arr(t)                                           -- like UE4SS: ForEach, #, [1..n]; an index outside is a mistake
+    return setmetatable({ ForEach = function(self, fn) for i, v in ipairs(t) do fn(i, { get = function() return v end }) end end },
+        { __len = function() return #t end, __index = function(_, k) if math.type(k) == "integer" then assert(k >= 1 and k <= #t, "index outside the array"); return t[k] end end })
+end
 E.arr = arr
 -- class chain for IsA: only what the trainer asks for
 local ISA = {
@@ -187,7 +190,12 @@ function E.setup()
     E.gunFire.GetLaunchForce = function(self) return self.FirearmData.LaunchForce end
     E.gunAmmo = U({ LocalCurrentAmmo = 5, FirearmData = data(), SetCurrentAmmoCount = function(self, n) self.fills = (self.fills or 0) + 1; self.LocalCurrentAmmo = n end }, "BP_ActionableBehaviour_Firearm_AmmoController_Base_C")
     E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)
-    E.gunMag = { PropertyType = 3, Value = 5 }; E.gun.ItemData = { ItemDynamicData = arr({ { PropertyType = 6, Value = 100 }, E.gunMag }), ItemStaticData = { RowName = str("Rifle") } }
+    E.gunMag = { PropertyType = 7, Value = 5 }; E.gun.ItemData = { ItemDynamicData = arr({ { PropertyType = 3, Value = 0 }, { PropertyType = 6, Value = 100 }, { PropertyType = 13, Value = 2 } }), ItemStaticData = { RowName = str("Rifle") } }
+    do  -- the rounds lie in inventory 2 (counted from 0); 1 is empty, 3 belongs to somebody else
+        local function inv(n, d) return U({ Slots = { Slots = arr({ { ItemData = { ItemStaticData = { RowName = str(n) }, ItemDynamicData = arr({ d }) } } }) } }, "Inventory") end
+        E.magInv = inv("AssaultRifle_Round", E.gunMag)
+        E.containers = { inv("Wood", { PropertyType = 7, Value = 50 }), U({ Slots = { Slots = arr({}) } }, "Inventory"), E.magInv, inv("Stone", { PropertyType = 7, Value = 9 }) }
+    end
     E.gunAmmo.Reloading, E.gunAmmo.AwaitingAutoReload, E.gunFire.WantsFire, E.gunFire.IsFiring = false, false, false, false
     E.gun.K2_GetComponentsByClass = function() return arr({ E.gunAmmo, E.gunFire }) end
     E.bow.K2_GetComponentsByClass = function() return arr({ U({}, "BP_ActionableBehaviour_Bow_Block_C"), E.fire }) end
@@ -349,6 +357,8 @@ function E.setup()
     E.corpse = item("BP_Deer_Corpse_C", "Deer_Corpse", 1800, -300, { AISetupRowHandle = row("Deer") })
 
     E.gameState = U({ ReplicatedActiveProspect = { ProspectID = str("PID-1"), LobbyName = str("My base"), ProspectDTKey = str("OpenWorld_Styx") } }, "BP_IcarusGameState_C")
+    E.gameState.IsA = function(_, c) return c == E.objects["/Script/Icarus.IcarusGameStateSurvival"] end
+    E.gameState.InventoryContainerManager = U({ Inventories = E.containers }, "InventoryContainerManager")
     local function comp() local c = U({ bVisible = true }, "SceneComponent"); c.SetVisibility = function(self, v) self.bVisible = v end; return c end
     E.sky = U({ ExponentialHeightFog = comp(), VolumetricCloud = comp(), PostProcess_SandStorm = pp() }, "BP_AtmosphereController_C")
     E.tod = U({ TimeScale = 1.0, hour = 13, min = 5 }, "TimeOfDaySubsystem")
@@ -578,6 +588,7 @@ function E.setup()
         ["/Script/Icarus.TimeOfDaySubsystem"] = cls("TimeOfDaySubsystem"),
         ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),
         ["/Script/Icarus.IcarusMountCharacter"] = cls("IcarusMountCharacter"),
+        ["/Script/Icarus.IcarusGameStateSurvival"] = cls("IcarusGameStateSurvival"),
     }
     E.byClass = { TreeBase = { E.tree }, BP_StaticItem_TreePrimitive_C = { E.log }, BP_GOAP_Corpse_C = { E.carcass },
         PlayerController = { pc },

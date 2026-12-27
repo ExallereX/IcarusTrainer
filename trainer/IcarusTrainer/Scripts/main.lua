@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.20.1"
+local VERSION = "0.20.2"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -4505,12 +4505,37 @@ end
 
 ------------------------------------------------------------------------------
 -- Jammed gun as a client (user, 27 Dec): two bullets instead of one, then one round that can't be fired and no reload until
--- the gun is put away. Idea: your side counts the rounds itself (LocalCurrentAmmo) and is one off the host, whose number
--- comes with the item (ItemDynamicData, GunCurrentMagSize = 3). When both stay apart while nothing happens, your side takes
--- the host's number: a plain field, no game call. Only after both were seen equal at 3 different numbers, else the
--- item's number may mean something else. Only numbers are kept.
+-- the gun is put away. Idea: your side counts the rounds itself (LocalCurrentAmmo) and is one off the host. The host's rounds
+-- lie in an inventory linked to the gun (ItemDynamicData 13 = its number in InventoryContainerManager.Inventories); the
+-- item's own GunCurrentMagSize is always 0 (log 27 Dec, 0.20.1). When both stay apart while nothing happens, your side
+-- takes the host's number: a plain field, no game call. Only after both were seen equal at 3 different numbers.
+-- Only numbers are kept.
 ------------------------------------------------------------------------------
-UI.JAM = { next = 0, n = 0 }
+UI.JAM = { next = 0, n = 0, off = 1 }
+function UI.JAM.dyn(item, what)                                  -- one number of an item, nil when it has none
+    local v
+    for _, d in ipairs(toList(item.ItemDynamicData)) do
+        d = unwrap(d)
+        if tonumber(d.PropertyType) == what then v = tonumber(d.Value) end
+    end
+    return v
+end
+function UI.JAM.rounds(me)                                       -- what lies in the gun, as the host sent it
+    local id = UI.JAM.dyn(me:GetFocusedItemActor().ItemData, 13)
+    local gs = UI.gameState(getPC())
+    if not id or not gs or not UI.isA(gs, className(gs), "IcarusGameStateSurvival") then return nil, id end
+    local mg = UI.sub(gs, "InventoryContainerManager")
+    local list = mg and mg.Inventories
+    local k = id + UI.JAM.off                                    -- 1: the game counts from 0, Lua from 1
+    if not list or k < 1 or k > #list then return nil, id, list and #list end
+    local inv = unwrap(list[k])
+    if not valid(inv) then return nil, id, #list end
+    local sum = 0
+    for _, s in ipairs(toList(inv.Slots.Slots)) do
+        if UI.row(s.ItemData, "ItemStaticData") then sum = sum + (UI.JAM.dyn(s.ItemData, 7) or 1) end
+    end
+    return sum, id, #list
+end
 function UI.JAM.read(me)
     local L, name, key = UI.GUN.parts(me)
     if not L or L.old or not L.ammo or not L.fire then return nil end
@@ -4518,12 +4543,9 @@ function UI.JAM.read(me)
     r.own = tonumber(L.ammo.LocalCurrentAmmo)
     r.load, r.auto = UI.yes(L.ammo.Reloading), UI.yes(L.ammo.AwaitingAutoReload)
     r.want, r.fire, r.last = UI.yes(L.fire.WantsFire), UI.yes(L.fire.IsFiring), tonumber(L.fire.LastFireTime)
-    pcall(function()
-        for _, d in ipairs(toList(me:GetFocusedItemActor().ItemData.ItemDynamicData)) do
-            d = unwrap(d)
-            if tonumber(d.PropertyType) == 3 then r.host = tonumber(d.Value) end
-        end
-    end)
+    local ok, a, b, c = pcall(UI.JAM.rounds, me)
+    if ok then r.host, r.id, r.of = a, b, c else r.err = tostring(a):gsub("%s+", " ") end
+    logOnce("jamlink" .. name .. tostring(r.host ~= nil), "gun: %s, magazine is inventory %s of %s, rounds there %s, own side %s%s", name, tostring(r.id), tostring(r.of), tostring(r.host), tostring(r.own), r.err and ", " .. r.err or "")
     return r, L
 end
 function UI.JAM.say(r) return string.format("own side %s, host %s, reloading %s, waits for reload %s, trigger %s, firing %s", tostring(r.own), tostring(r.host), tostring(r.load), tostring(r.auto), tostring(r.want), tostring(r.fire)) end
@@ -4536,7 +4558,7 @@ function UI.JAM.tick(me, now)
     local r, L = J.read(me)
     local G = J.G
     if G and (not r or r.key ~= G.key) then                      -- put away: how it stood, putting it away is the user's way out
-        if G.r.own ~= G.r.host or G.r.load or G.r.fire or G.stuck then J.log("gun: %s put away with %s", G.name, J.say(G.r)) end
+        if G.ok >= 3 and G.r.own ~= G.r.host or G.r.load or G.r.fire or G.stuck then J.log("gun: %s put away with %s", G.name, J.say(G.r)) end
         G = nil
     end
     if not r then J.G = nil; return end
@@ -4545,11 +4567,11 @@ function UI.JAM.tick(me, now)
     G.r = r
     if r.own ~= p.own or r.host ~= p.host or r.load ~= p.load or r.last ~= p.last or r.fire ~= p.fire then G.at, G.stuck = now, nil end
     if val("worldSpeed") ~= 1 then G.fast = now end
-    if not r.own or not r.host then logOnce("jamno" .. r.name, "gun: %s, magazine not readable: %s", r.name, J.say(r)); return end
+    if not r.own or not r.host then return end
     if r.own == r.host then
         if not G.same[r.own] then
             G.same[r.own], G.ok = true, G.ok + 1
-            if G.ok == 3 then logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
+            if G.ok == 3 then J.sure = true; logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
         end
         if G.fix then J.log("gun: back in step at %d", r.own); G.fix = nil end
         G.a = r.own
@@ -4558,6 +4580,13 @@ function UI.JAM.tick(me, now)
     end
     if now - G.at < 1.2 or r.load or r.want or G.stuck then return end
     G.stuck = true                                               -- once per jam
+    if G.ok == 0 and not J.sure then                             -- never seen equal: maybe the numbers are counted the other way
+        J.off = 1 - J.off
+        logOnce("jamoff" .. J.off, "gun: %s, both counts differ (%s), looking at the neighbour", r.name, J.say(r))
+        G.at, G.stuck = now, nil
+        if (J.turns or 0) >= 6 then G.stuck = true else J.turns = (J.turns or 0) + 1 end
+        return
+    end
     J.log("gun: %s out of step for 1.2 s: %s; since they last agreed (%s) own side %s, host %s; game speed changed %s", r.name, J.say(r), tostring(G.a), G.a and tostring(r.own - G.a) or "?", G.a and tostring(r.host - G.a) or "?",
         G.fast and string.format("%.0f s ago", now - G.fast) or "no")
     if G.ok >= 3 and r.host >= 0 and (G.fixes or 0) < 20 then

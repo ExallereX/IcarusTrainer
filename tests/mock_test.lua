@@ -623,7 +623,8 @@ do
     local S, A, F, M = T.S, E.gunAmmo, E.gunFire, E.gunMag
     local function both(n) A.LocalCurrentAmmo, M.Value = n, n; F.LastFireTime = F.LastFireTime + 1; E.tick(6) end
     E.AUTH = false; E.inHand = E.gun; E.tick(10); check(S.gunSync, "off by default")
-    M.Value = 0; E.tick(60); check(A.LocalCurrentAmmo == 5, "changed before both were ever seen equal"); check(E.logHas("out of step for 1.2 s: own side 5, host 0"), "jam not in the log")
+    check(E.logHas("magazine is inventory 2 of 4, rounds there 5, own side 5"), "link not in the log")
+    M.Value = 0; E.tick(60); check(A.LocalCurrentAmmo == 5, "changed before both were seen equal at 3 numbers"); check(E.logHas("out of step for 1.2 s: own side 5, host 0"), "jam not in the log")
     both(5); both(4); both(3)
     F.LastFireTime = F.LastFireTime + 1; A.LocalCurrentAmmo = 2; E.tick(10); check(A.LocalCurrentAmmo == 2, "too early: the host needs a moment"); M.Value = 2; E.tick(10)
     A.LocalCurrentAmmo, M.Value = 1, 0; F.WantsFire = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed while the trigger is held")

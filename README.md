@@ -13,6 +13,7 @@ lua5.4 tests/preview.lua
 ```
 
 ## Changelog
+- **0.20.2** fix: Unjam read the wrong number for the host (always 0) and therefore did nothing. The rounds are now read from the inventory that is linked to the gun. Not run in game yet.
 - **0.20.1** Weapons > "Unjam: keep the magazine in step (client)", on by default: when your side and the host count a different number of rounds for more than a second, your side takes the host's number. Logs every jam (`gun:`). The cause is not proven yet. Not run in game yet.
 - **0.20.0** Combat > Rifle list: writes every effect, talent (with your rank), attachment, item, ammo and gun with a stat that could matter for rifles into `rifle_stats.txt`. Only reads the game's tables, sends nothing. Not run in game yet.
 - **0.19.4** fix: with "Lead, drop and ping" on, the aim went into the ground in front of an animal that came straight at you. Sideways lead is unchanged. Not run in game yet.
