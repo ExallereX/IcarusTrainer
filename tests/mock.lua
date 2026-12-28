@@ -108,7 +108,10 @@ E.vec = vec
 local function named(n, cls) return U({ GetFName = function() return str(n) end }, cls) end
 local function row(n) return { RowName = str(n), DataTableName = str("D_Test") } end
 E.row = row
-local function arr(t) return { ForEach = function(self, fn) for i, v in ipairs(t) do fn(i, { get = function() return v end }) end end } end
+local function arr(t)                                           -- like UE4SS: ForEach, #, [1..n]; an index outside is a mistake
+    return setmetatable({ ForEach = function(self, fn) for i, v in ipairs(t) do fn(i, { get = function() return v end }) end end },
+        { __len = function() return #t end, __index = function(_, k) if math.type(k) == "integer" then assert(k >= 1 and k <= #t, "index outside the array"); return t[k] end end })
+end
 E.arr = arr
 -- class chain for IsA: only what the trainer asks for
 local ISA = {
@@ -187,6 +190,15 @@ function E.setup()
     E.gunFire.GetLaunchForce = function(self) return self.FirearmData.LaunchForce end
     E.gunAmmo = U({ LocalCurrentAmmo = 5, FirearmData = data(), SetCurrentAmmoCount = function(self, n) self.fills = (self.fills or 0) + 1; self.LocalCurrentAmmo = n end }, "BP_ActionableBehaviour_Firearm_AmmoController_Base_C")
     E.gun = actor("BP_SkeletalItem_Rifle_C", 0, 0, 0)
+    E.gunMag = { PropertyType = 7, Value = 5 }; E.gun.ItemData = { ItemDynamicData = arr({ { PropertyType = 3, Value = 0 }, { PropertyType = 6, Value = 100 }, { PropertyType = 13, Value = 2 } }), ItemStaticData = { RowName = str("Rifle") } }
+    do  -- the rounds lie in inventory 2 (counted from 0); 1 is empty, 3 belongs to somebody else
+        local function slot(n, d) return { ItemData = { ItemStaticData = { RowName = str(n) }, ItemDynamicData = arr({ d }) } } end
+        local function inv(n, d, more) return U({ Slots = { Slots = arr({ slot(n, d), more }) } }, "Inventory") end
+        E.magMore = slot("Rifle_Attachment_Accuracy_2", { PropertyType = 7, Value = 1 })
+        E.magInv = inv("AssaultRifle_Round", E.gunMag, E.magMore)
+        E.containers = { inv("Wood", { PropertyType = 7, Value = 50 }), U({ Slots = { Slots = arr({}) } }, "Inventory"), E.magInv, inv("Stone", { PropertyType = 7, Value = 9 }) }
+    end
+    E.gunAmmo.Reloading, E.gunAmmo.AwaitingAutoReload, E.gunFire.WantsFire, E.gunFire.IsFiring = false, false, false, false
     E.gun.K2_GetComponentsByClass = function() return arr({ E.gunAmmo, E.gunFire }) end
     E.bow.K2_GetComponentsByClass = function() return arr({ U({}, "BP_ActionableBehaviour_Bow_Block_C"), E.fire }) end
     me.GetFocusedItemActor = function() return E.inHand end
@@ -347,6 +359,8 @@ function E.setup()
     E.corpse = item("BP_Deer_Corpse_C", "Deer_Corpse", 1800, -300, { AISetupRowHandle = row("Deer") })
 
     E.gameState = U({ ReplicatedActiveProspect = { ProspectID = str("PID-1"), LobbyName = str("My base"), ProspectDTKey = str("OpenWorld_Styx") } }, "BP_IcarusGameState_C")
+    E.gameState.IsA = function(_, c) return c == E.objects["/Script/Icarus.IcarusGameStateSurvival"] end
+    E.gameState.InventoryContainerManager = U({ Inventories = E.containers }, "InventoryContainerManager")
     local function comp() local c = U({ bVisible = true }, "SceneComponent"); c.SetVisibility = function(self, v) self.bVisible = v end; return c end
     E.sky = U({ ExponentialHeightFog = comp(), VolumetricCloud = comp(), PostProcess_SandStorm = pp() }, "BP_AtmosphereController_C")
     E.tod = U({ TimeScale = 1.0, hour = 13, min = 5 }, "TimeOfDaySubsystem")
@@ -357,7 +371,7 @@ function E.setup()
 
     local cam = U({}, "BP_IcarusPlayerCameraManager_C")
     E.camRot = { Pitch = 0, Yaw = 0, Roll = 0 }
-    cam.GetCameraLocation = function() return vec(0, 0, 0) end
+    cam.GetCameraLocation = function() return E.camAt or vec(0, 0, 0) end
     cam.GetCameraRotation = function() return { Pitch = E.camRot.Pitch, Yaw = E.camRot.Yaw, Roll = E.camRot.Roll } end
     cam.GetFOVAngle = function() return 90 end
 
@@ -444,6 +458,37 @@ function E.setup()
     E.tables = E.tables or { ItemsStaticTable = asset("ItemsStaticTable", "/Game/Mock/D_ItemsStatic.D_ItemsStatic", stat), ItemableTable = asset("ItemableTable", "/Game/Mock/D_Itemable.D_Itemable", able),
         ModifierStatesTable = asset("ModifierStatesTable", "/Game/Mock/D_ModifierStates.D_ModifierStates", setmetatable({}, { __index = function(_, n) local d = E.fxDef[n]; return d and { Type = d[1], MergeType = d[2], VisibleToPlayer = d[3], ModifierName = FText((n:gsub("_", " "))) } end })),
         FieldGuideCategoriesTable = asset("FieldGuideCategoriesTable", "/Game/Mock/D_FG.D_FG", { Tools = { DisplayOrder = 2, DisplayName = FText("Tools & Gear") }, Raw = { DisplayOrder = 1, DisplayName = FText("Raw Materials") } }) }
+    -- tables with lists of stats. ForEach like UE4SS: key and value are wrapped, the callback must return nothing
+    if not E.tables.AlterationsTable then
+        local function stats(t)
+            local L = {}; for k, v in pairs(t) do L[#L + 1] = { k, v } end
+            return { userdata = true, ForEach = function(_, fn) for _, q in ipairs(L) do
+                E.mapReads = (E.mapReads or 0) + 1
+                assert(select("#", fn({ get = function() return { Value = str(q[1]) } end }, { get = function() return q[2] end })) == 0, "callback returned something") end end }
+        end
+        local function tab(cls, rows)
+            local names = {}; for k in pairs(rows) do names[#names + 1] = k end; table.sort(names); table.insert(names, 1, "None")
+            local t = asset(cls, "/Game/Mock/D_" .. cls .. ".D_" .. cls, rows); t.GetRowNames = function() return names end; E.tables[cls] = t
+        end
+        tab("AlterationsTable", { Barrel = { DisplayName = FText("Match Barrel"), Stats = stats({ ["BaseRangedAccuracy_+%"] = 60 }) }, Grip = { DisplayName = FText("Grip"), Stats = stats({ BaseSpeed = 5 }) } })
+        tab("TalentsTable", { Focus = { DisplayName = FText("Focus Fire"), TalentTree = row("Combat_Firearms"), Rewards = arr({ { GrantedStats = stats({ ["BaseRangedAccuracy_+%"] = 10 }) }, { GrantedStats = stats({ ["BaseRangedAccuracy_+%"] = 25 }) } }) },
+            Rifles = { DisplayName = FText("Rifle Redress"), TalentTree = row("Combat_Firearms"), Rewards = arr({ { GrantedStats = stats({ ["BaseRifleDamage_+%"] = 3 }) } }) },
+            Cook = { DisplayName = FText("Cook"), TalentTree = row("Survival"), Rewards = arr({ { GrantedStats = stats({ FoodRecovery = 5 }) } }) } })
+        pc.PlayerState = me.PlayerState
+        pc.PlayerState.ActiveCharacter = { Talents = arr({ { RowName = str("Focus"), Rank = 1 }, { RowName = str("Cook"), Rank = 1 } }) }
+        tab("EquippableTable", { Boots = { GrantedStats = stats({ BaseSpeed = 5 }) } })
+        tab("ConsumableTable", { Tea = { Stats = stats({ FoodRecovery = 5 }) } })
+        tab("AmmoTypesTable", { Round = { Stats = stats({}), ProjectileDamage = 70, ProjectileAccuracy = { X = 0, Y = 0 } } })
+        tab("FirearmDataTable", { Rifle = { Stats = stats({}), HipAccuracy = { X = 1.8, Y = 1.8 }, AimAccuracy = { X = 0.5, Y = 0.55 } } })
+        tab("IcarusAttachmentsTable", { Barrel_A = { GrantedAlteration = row("Barrel") }, Grip_A = { GrantedAlteration = row("Grip") } })
+        stat.Metal_Part_1_S.Attachments, stat.Metal_Part_2_S.Attachments = row("Barrel_A"), row("Grip_A")
+        local sn = {}; for k in pairs(stat) do sn[#sn + 1] = k end; table.sort(sn); E.tables.ItemsStaticTable.GetRowNames = function() return sn end
+        E.tables.ModifierStatesTable.GetRowNames = function() local l = {}; for k in pairs(E.fxDef) do l[#l + 1] = k end; table.sort(l); return l end
+        E.tables.ModifierStatesTable.FindRow = function(_, n)
+            E.rowName(n); local d = E.fxDef[n]
+            return d and { Type = d[1], MergeType = d[2], VisibleToPlayer = d[3], bEffectsPlayers = true, ModifierName = FText((n:gsub("_", " "))), GrantedStats = stats(n == "Food_Stew" and { BaseMaxHealth = 75, ["BaseFirearmDamage_+%"] = 10 } or { BaseMaxHealth = 5 }) }
+        end
+    end
     E.guide = E.guide or U({ GetCategoryForItem = function(_, h)
         local n = assert(h.__static, "not the handle of the row"); E.guideAsks = (E.guideAsks or 0) + 1
         if E.guideErr then error("no such function") end
@@ -545,6 +590,7 @@ function E.setup()
         ["/Script/Icarus.TimeOfDaySubsystem"] = cls("TimeOfDaySubsystem"),
         ["/Script/Icarus.IcarusNPCGOAPCharacter"] = cls("IcarusNPCGOAPCharacter"),
         ["/Script/Icarus.IcarusMountCharacter"] = cls("IcarusMountCharacter"),
+        ["/Script/Icarus.IcarusGameStateSurvival"] = cls("IcarusGameStateSurvival"),
     }
     E.byClass = { TreeBase = { E.tree }, BP_StaticItem_TreePrimitive_C = { E.log }, BP_GOAP_Corpse_C = { E.carcass },
         PlayerController = { pc },

@@ -338,7 +338,7 @@ check(not E.shown():find("START"), "start point although nothing moved")
 E.me.loc = E.vec(0, 900, 0); E.tick(3); check(E.shown():find("START"), "start point missing"); E.me.loc = E.vec(0, 0, 0)
 T.S.freecam = false; E.tick(3)
 check(E.me.inputOn and E.me.BlockInputActions == false and E.pc.ignoreMove == 0, "input not back"); check(not E.shown():find("YOU  "), "marker stays")
-E.pc.PlayerCameraManager.GetCameraLocation = function() return E.vec(0, 0, 0) end
+E.pc.PlayerCameraManager.GetCameraLocation = function() return E.camAt or E.vec(0, 0, 0) end
 -- dead while flying: the controller must not keep ignoring input
 T.S.freecam = true; E.tick(3); E.pc.Pawn = nil; E.tick(5)
 do
@@ -618,6 +618,30 @@ do
     S.mineOn, S.mineHitOk = false, false; E.mine = nil; E.AUTH = true; E.me.loc = me; E.inHand = hand; bag.CurrentWeight = w0; S.esp, S.cardOn = true, true; E.iron.VoxelState.bIsFullyMined, E.iron.VoxelState.MinedSpheres = 0, {}; E.tick(200)
 end
 
+-- jammed gun as a client: both counts apart -> own side takes the host's number (user, 27 Dec)
+do
+    local S, A, F, M = T.S, E.gunAmmo, E.gunFire, E.gunMag
+    local function both(n) A.LocalCurrentAmmo, M.Value = n, n; F.LastFireTime = F.LastFireTime + 1; E.tick(6) end
+    E.AUTH = false; E.inHand = E.gun; E.tick(10); check(S.gunSync, "off by default")
+    check(E.logHas("magazine is inventory 2 of 4, rounds there 5, own side 5"), "link not in the log")
+    M.Value = 0; E.tick(60); check(A.LocalCurrentAmmo == 5, "changed before both were seen equal at 3 numbers"); check(E.logHas("out of step for 1.2 s: own side 5, host 0"), "jam not in the log")
+    both(5); both(4); both(3)
+    F.LastFireTime = F.LastFireTime + 1; A.LocalCurrentAmmo = 2; E.tick(10); check(A.LocalCurrentAmmo == 2, "too early: the host needs a moment"); M.Value = 2; E.tick(10)
+    A.LocalCurrentAmmo, M.Value = 1, 0; F.WantsFire = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed while the trigger is held")
+    F.WantsFire = false; A.Reloading = true; E.tick(60); check(A.LocalCurrentAmmo == 1, "changed during a reload")
+    A.Reloading = false; E.tick(40); check(A.LocalCurrentAmmo == 0, "still jammed: " .. A.LocalCurrentAmmo); check(E.logHas("since they last agreed %(2%) own side %-1, host %-2"), "who fired what is missing"); check(E.logHas("back in step at 0"), "no result")
+    M.Value = 1; E.tick(3); E.inHand = nil; E.tick(5); check(E.logHas("put away with own side 0, host 1"), "state when put away"); E.inHand = E.gun
+    -- something unknown in the gun that is no round: always one more, that is no jam
+    T.UI.JAM.leave(); E.magMore.ItemData.ItemStaticData.RowName = E.str and E.str("Rifle_Module") or { ToString = function() return "Rifle_Module" end }
+    E.tick(40)                                                  -- the gun is in the hand again
+    for _, n in ipairs({ 10, 9, 8, 7 }) do both(n); E.tick(12) end
+    check(A.LocalCurrentAmmo == 7, "one more in the gun taken for a jam: " .. A.LocalCurrentAmmo); check(E.logHas("host always %+1, taken into account"), "distance not learned")
+    both(6); both(5); both(4); A.LocalCurrentAmmo, M.Value = 1, 0; E.tick(60); check(A.LocalCurrentAmmo == 0, "real jam not cleared after that: " .. A.LocalCurrentAmmo)
+    S.gunSync = false; A.LocalCurrentAmmo = 3; E.tick(60); check(A.LocalCurrentAmmo == 3, "works although switched off"); S.gunSync = true
+    E.AUTH = true; E.tick(60); check(A.LocalCurrentAmmo == 3, "works as host"); check(not errors(), tostring(errors()))
+    A.LocalCurrentAmmo, M.Value = 5, 5; E.inHand = nil; E.tick(10)
+end
+
 -- weapons ---------------------------------------------------------------------------
 do
     local S, F, A = T.S, E.gunFire, E.gunAmmo
@@ -894,6 +918,50 @@ do
     E.inHand = nil; E.tick(10)
 end
 
+-- rifle list: only reads, finds effects, attachments and the item that carries one -----
+do
+    local asked, given = #E.fxAsk, #E.given
+    menu("Combat"); E.clickText("^Write the list$"); E.tick(2); check(E.shown():find("Reading"), "no progress"); E.tick(900)
+    check(E.shown():find("rifle_stats.txt"), "no result in the menu"); close()
+    local f = assert(io.open(T.UI.LST.file)); local x = f:read("a"); f:close()
+    for _, w in ipairs({ "Food_Stew (Food Stew) [type 0, merge 1, players true]: BaseFirearmDamage_+% 10, BaseMaxHealth 75", "Barrel (Match Barrel): BaseRangedAccuracy_+% 60", "Metal_Part_1_S: BaseRangedAccuracy_+% 60", "Rifle [spread hip 1.8/1.8, sights 0.5/0.55]: -", "Round [damage 70",
+        "Focus (Focus Fire) [tree Combat_Firearms] you have 1 of 2: 1) BaseRangedAccuracy_+% 10  2) BaseRangedAccuracy_+% 25", "Rifles (Rifle Redress) [tree Combat_Firearms] you have 0 of 1" }) do
+        check(x:find(w, 1, true), "missing in the list: " .. w) end
+    for _, w in ipairs({ "Grip", "Boots", "Tea", "Metal_Part_2_S", "Stackfood", "Cook", "table not readable" }) do check(not x:find(w, 1, true), "should not be in the list: " .. w) end
+    check(#E.fxAsk == asked and #E.given == given, "sent something"); check(not errors(), tostring(errors()))
+    T.UI.LST.start(); E.tick(2); T.UI.LST.leave(); check(not T.UI.LST.J, "goes on after a world change")
+    os.remove(T.UI.LST.file)
+end
+
+-- creatures that appear while a long ore search runs (user, 27 Dec) ---------------
+do
+    local S, w = T.S, E.wolf
+    local keep, all, ores = {}, E.byClass.IcarusNPCCharacter, E.byClass.VoxelResource
+    for _, k in ipairs({ "esp", "espCreature", "espOre", "aimOn" }) do keep[k] = S[k] end
+    S.esp, S.espCreature, S.espOre = true, true, true
+    E.byClass.IcarusNPCCharacter = { E.bear }
+    local many = {}; for i = 1, 3000 do many[i] = ores[1] end
+    E.byClass.VoxelResource = many
+    E.tick(600)
+    local old, late = w.loc, 0
+    w.loc = E.vec(3000, 0, 0)
+    for r = 1, 12 do                                             -- at 12 moments of the search
+        E.byClass.IcarusNPCCharacter = { E.bear }; E.tick(400 + r * 17)
+        local function shown() for _, e in ipairs(T.ESP.list) do if e.actor == w then return true end end end
+        local w8 = 0; while shown() and w8 < 600 do E.tick(1); w8 = w8 + 1 end; check(not shown(), "wolf stays in the list")
+        E.byClass.IcarusNPCCharacter = { E.bear, w }
+        local n = 0; while not shown() and n < 600 do E.tick(1); n = n + 1 end
+        late = math.max(late, n)
+        local c = 0; for _, e in ipairs(T.ESP.npcs) do if e.actor == w then c = c + 1 end end; check(c == 1, "wolf " .. c .. " times in the list")
+        E.tick(200); c = 0; for _, e in ipairs(T.ESP.npcs) do if e.actor == w then c = c + 1 end end; check(c == 1, "wolf " .. c .. " times after the next search")
+    end
+    check(late <= 14, "new creature shown after " .. late .. " frames")
+    print("  new creature shown after at most " .. late .. " frames")
+    w.loc = old; E.byClass.IcarusNPCCharacter, E.byClass.VoxelResource = all, ores
+    for k, v in pairs(keep) do S[k] = v end
+    E.tick(300)
+end
+
 -- aim with a gun: measuring, running target, ping ---------------------------------
 do
     local S, SH, w = T.S, T.SHOT, E.wolf
@@ -944,6 +1012,18 @@ do
     local yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.12, 3000)), 0.35), "ping not counted: " .. yaw)
     S.aimExtra = 100; yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.22, 3000)), 0.35), "extra lead: " .. yaw); S.aimExtra = 0
     E.AUTH = true; E.tick(40); yaw, y = run(60); check(near(yaw, math.deg(math.atan(y + 600 * 0.02, 3000)), 0.35), "ping as host: " .. yaw)
+    -- it comes straight at you, or lands from a jump: the line must still go through the animal, not into the ground (user, 27 Dec)
+    E.AUTH = false; E.camAt = E.vec(0, 0, 110)                       -- eyes 110 cm above the middle of the animal
+    for _, c in ipairs({ { 25, 500, -1200, 0, 0 }, { 40, 500, -1200, 0, 0 }, { 40, 250, -1200, 0, 0 }, { 40, 150, -1200, 0, 0 }, { 40, 800, -900, 0, -900 }, { 40, 500, -900, 500, -700 } }) do
+        local ping, d, vx, vy, vz = table.unpack(c)
+        E.me.PlayerState.Ping = ping; w.loc, w.vel = E.vec(d, 0, 0), E.vec(0, 0, 0); E.ctrl = { Pitch = 0, Yaw = 0, Roll = 0 }; E.tick(60)
+        local flat, cam = E.ctrl.Pitch, T.Cam
+        w.vel = E.vec(vx, vy, vz); E.tick(6)
+        local low = (math.tan(math.rad(flat)) - math.tan(math.rad(E.ctrl.Pitch))) * d      -- how much lower the line is at the animal
+        check(low < 15, string.format("aims into the ground: %.0f cm too low at %d cm, ping %d ms", low, d, ping * 4))
+        if vy > 0 then check(E.ctrl.Yaw > 3, "sideways lead lost: " .. E.ctrl.Yaw) else check(math.abs(E.ctrl.Yaw) < 2, "turned round: " .. E.ctrl.Yaw) end
+    end
+    E.camAt = nil; E.me.PlayerState.Ping = 25; w.vel = nil; E.tick(40)
     -- moved by its animation: the velocity reads 0
     y = -900; w.vel = E.vec(0, 0, 0); E.held.ThumbMouseButton = nil; E.tick(20); E.AUTH = false; E.tick(40); E.held.ThumbMouseButton = true
     for _ = 1, 60 do y = y + 30; w.loc = E.vec(3000, y, 0); E.tick(1) end
@@ -953,6 +1033,10 @@ do
     check(E.logHas("bullet not found"), "bullet found although there is none")
     w.loc = E.vec(3000, 0, 0); S.aimLead = false; T.UI.AIM.shots = 0; E.tick(60); shot(150000, E.me); E.tick(40)
     check(E.logHas("at the body, lead OFF, sights no, spread hip 3/2 aim 0.5/0.25; bullet passes 20 cm beside and 10 cm below the point; health"), "way of the bullet not in the log"); S.aimLead = true
+    -- lead off and the target runs: said on the screen, and the speed is in the log, also after the first 40 shots
+    T.UI.AIM.shots, S.aimLead, w.vel = 100, false, E.vec(0, 900, 0); E.tick(5); fc.LastFireTime = fc.LastFireTime + 1; E.tick(40)
+    check(E.logHas("target 9.0 m/s, .* lead OFF"), "running target not logged"); check(E.logHas("Lead is OFF: shots land behind"), "no hint")
+    S.aimLead, w.vel = true, nil
     -- a hit makes the head jerk: the view must not flick with it, but still get there (user, 26 Dec)
     do
         w.loc, w.vel = E.vec(3000, 0, 0), E.vec(0, 0, 0); S.aimPart, S.aimSmooth = 2, 80

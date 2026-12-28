@@ -21,7 +21,7 @@
     F6            ESP on/off (default keybind, change it in Keybinds)
 --]]
 
-local VERSION = "0.19.2"
+local VERSION = "0.20.3"
 
 ------------------------------------------------------------------------------
 -- User config
@@ -64,7 +64,7 @@ local S = {
     speed = 1.0, jump = 1.0, gravity = 1.0, timeScale = 1.0, worldSpeed = 1.0, reach = 1.0, holdTime = 1.0, noWait = false, sortBy = 0,
     fxKeep = false, fxClean = false, fxOk = false, fxKick = false,
     repairOn = false, repairAt = 80, itemN = 1, itemFav = "", itemOk = false, itemKick = false,
-    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false,
+    ammoOn = false, gunSpeed = 1, gunDmg = 1, wallShot = false, noRecoil = false, noSpread = false, gunSync = true,
     mineOn = false, mineOre = true, mineTree = false, mineCorpse = false, skinMany = true, skinSpeed = 1, chopOk = false, chopKick = false, mineRange = 4.5, mineRate = 1, mineHitOk = false, mineKick = false,      -- ore miner; Ok / Kick = what happened as a client
     -- server stat bonuses (test), overweight, bow draw
     curSel = 1, curAdd = 1000,
@@ -1181,7 +1181,46 @@ function ESP.forget()                                           -- world or pawn
     ESP.npcs, ESP.atkList, ESP.map = {}, {}, {}
 end
 
+-- Quick look for creatures that just appeared. The normal search comes every 2 s and waits behind the others (2000 ores =
+-- about 80 frames), so an animal that spawned close by was at the player before it had a label (user, 27 Dec).
+-- Only creatures that are not in the list yet are read, the rest costs one address each.
+function ESP.fresh(pawn, now)
+    if now < (ESP.freshAt or 0) or now < (ESP.nextSearch or 0) then return false end      -- never two searches in a row
+    ESP.freshAt = now + 0.4
+    local s
+    for _, q in ipairs(ESP.SRC) do if q.read == "npc" then s = q; break end end
+    if not s or not s.out or not ESP.wanted(s) or (ESP.J and ESP.J.src == s) then return false end
+    local mx, my, mz = actorLoc(pawn)
+    if not mx then return false end
+    local t0 = UI.wall()
+    local all = FindAllOf(s.cls) or {}
+    ESP.nextSearch = now + CFG.SEARCH_GAP
+    local pause = now + (UI.wall() - t0) * CFG.COST_K            -- slow PC: both searches share the pause
+    ESP.freshAt = math.max(now + 0.4, pause)
+    if pause > now + s.every then s.next = math.max(s.next or 0, pause) end      -- only then: else the normal one never gets its turn
+    local known, n = {}, 0
+    for _, e in ipairs(s.out) do known[e.key] = true end
+    for _, a in ipairs(all) do
+        if n >= 10 then break end                                -- a big pack: the rest at the next look
+        if valid(a) and not known[addr(a)] and not UI.dying(a) then
+            local x, y, z = actorLoc(a)
+            local d = x and vlen(x - mx, y - my, z - mz)
+            if d and d <= S[s.range] * 100 * 1.25 then
+                local ok, e = pcall(ESP.READ[s.read], a, { x = x, y = y, z = z, key = addr(a) }, className(a), s)
+                if not ok then logErr("read new " .. s.cls, e)
+                elseif e then
+                    s.out[#s.out + 1], n = e, n + 1
+                    ESP.freshN = (ESP.freshN or 0) + 1
+                    if ESP.freshN <= 60 then log("esp: new creature %s at %.0f m%s", tostring(e.cn), d / 100, e.hunts and ", after you" or "") end
+                end
+            end
+        end
+    end
+    if n > 0 then ESP.merge(pawn) end                        -- on the screen now, not when the running search is done
+    return true
+end
 function ESP.step(pc, pawn, now)
+    if ESP.fresh(pawn, now) then return end
     local J = ESP.J
     if J then
         local src = J.src
@@ -1239,6 +1278,7 @@ function ESP.step(pc, pawn, now)
     best.cost = math.max(best.cost or 0, cost)
     best.n = #all
     best.next = now + math.max(best.every, cost * CFG.COST_K)
+    if best.read == "npc" then ESP.freshAt = now + math.max(0.4, cost * CFG.COST_K) end
     ESP.nextSearch = now + CFG.SEARCH_GAP
     ESP.J = { src = best, all = all, pos = 0, out = {}, tames = {}, x = x, y = y, z = z }
 end
@@ -3612,6 +3652,22 @@ function UI.AIM.lag(pawn, now)
     end
     return A.ping + S.aimExtra / 1000
 end
+-- How far the animal is moved for the lead: t = flight time of the bullet, lag = ping.
+-- Towards the player only the flight counts, not the ping, and never closer than 2.5 m: the led point came in front of the
+-- animal and, seen from eye height, in the ground; close by it even went past the player (user and test, 27 Dec).
+-- Up at most 30 %, down 15 % of the way along the ground: landing from a jump also pointed into the ground.
+function UI.AIM.ahead(x, y, vx, vy, vz, t, lag)
+    local dx, dy = x - Cam.x, y - Cam.y
+    local d = math.max(1, vlen(dx, dy, 0))
+    dx, dy = dx / d, dy / d
+    local along = vx * dx + vy * dy                              -- < 0 = comes closer
+    local sx, sy = vx - along * dx, vy - along * dy              -- sideways: counts in full
+    local far = along * (along < 0 and t or t + lag)
+    if far < 0 then far = math.max(far, math.min(0, 250 - d)) end
+    local mx, my = sx * (t + lag) + dx * far, sy * (t + lag) + dy * far
+    local cap = 0.3 * vlen(mx, my, 0)
+    return mx, my, clamp(vz * (t + lag), -cap * 0.5, cap)
+end
 function UI.AIM.health(key)
     for _, e in ipairs(ESP.npcs or {}) do if e.key == key and valid(e.actor) then
         local h
@@ -3628,7 +3684,9 @@ function UI.AIM.fired(now)                                       -- for the log:
     local ads, hip, aim = false, {}, {}
     pcall(function() ads = UI.yes(getPawn().bIsAiming) end)
     pcall(function() local d = SHOT.ctl.FirearmData; hip, aim = { d.HipAccuracy.X, d.HipAccuracy.Y }, { d.AimAccuracy.X, d.AimAccuracy.Y } end)
-    A.proof = { rad = head and A.rad or nil, cn = A.cn, log = A.shots <= 40, key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
+    local quick = (A.vel or 0) > 200                              -- running targets have their own 60 lines
+    if quick then A.runs = (A.runs or 0) + 1 end
+    A.proof = { rad = head and A.rad or nil, cn = A.cn, log = A.shots <= 40 or quick and A.runs <= 60, key = A.key, at = now + 1, hp = A.health(A.key), p = A.goal, txt = string.format("%s, at the %s, lead %s, sights %s, spread hip %s/%s aim %s/%s", A.info,
         head and "head" or "body", S.aimLead and "on" or "OFF", ads and "yes" or "no", tostring(hip[1]), tostring(hip[2]), tostring(aim[1]), tostring(aim[2])) }
 end
 -- how far the bullet's line passes from the point that was aimed at
@@ -3918,16 +3976,24 @@ function UI.AIM.tick(pc, pawn, now)
     if not x then return end
     local d = SHOT.ctl and SHOT.name and SHOT.load()[SHOT.name]
     local flight, lag, vx, vy, vz = 0, 0, 0, 0, 0
+    if SHOT.ctl then vx, vy, vz = A.speed(e, now) end            -- also without lead, for the log and the hint
+    A.vel = vlen(vx, vy, vz)
+    if A.leadWas ~= S.aimLead then A.leadWas = S.aimLead; log("aim: lead, drop and ping %s", S.aimLead and "on" or "OFF") end
+    if not S.aimLead and A.vel > 300 and now >= (A.hintAt or 0) then
+        A.hintAt = now + 60
+        toast("Lead is OFF: shots land behind running animals (tab Combat)")
+    end
     if S.aimLead and SHOT.ctl then                               -- flight time and drop (measured weapon), ping
-        vx, vy, vz = A.speed(e, now)
         lag = A.lag(pawn, now)
         local sp = d and SHOT.force and SHOT.aimForce(d) * d.k or 0
-        local px, py, pz, g = x + vx * lag, y + vy * lag, z + vz * lag, 0
+        local mx, my, mz = A.ahead(x, y, vx, vy, vz, 0, lag)
+        local px, py, pz, g = x + mx, y + my, z + mz, 0
         if sp > 300 then
             for _ = 1, 3 do
                 flight = math.min(vlen(px - Cam.x, py - Cam.y, pz - Cam.z) / sp, 3)
                 g = 490 * d.g * flight * flight
-                px, py, pz = x + vx * (flight + lag), y + vy * (flight + lag), z + vz * (flight + lag) + g
+                mx, my, mz = A.ahead(x, y, vx, vy, vz, flight, lag)
+                px, py, pz = x + mx, y + my, z + mz + g
             end
         end
         x, y, z = px, py, pz
@@ -4437,6 +4503,109 @@ function UI.GUN.text()
     return t ~= "" and t or "Active."
 end
 
+------------------------------------------------------------------------------
+-- Jammed gun as a client (user, 27 Dec): two bullets instead of one, then one round that can't be fired and no reload until
+-- the gun is put away. Idea: your side counts the rounds itself (LocalCurrentAmmo) and is one off the host. The host's rounds
+-- lie in an inventory linked to the gun (ItemDynamicData 13 = its number in InventoryContainerManager.Inventories); the
+-- item's own GunCurrentMagSize is always 0 (log 27 Dec, 0.20.1). When both stay apart while nothing happens, your side
+-- takes the host's number: a plain field, no game call. Only after both were seen equal at 3 different numbers.
+-- Only numbers are kept.
+------------------------------------------------------------------------------
+UI.JAM = { next = 0, n = 0, base = {} }
+function UI.JAM.dyn(item, what)                                  -- one number of an item, nil when it has none
+    local v
+    for _, d in ipairs(toList(item.ItemDynamicData)) do
+        d = unwrap(d)
+        if tonumber(d.PropertyType) == what then v = tonumber(d.Value) end
+    end
+    return v
+end
+function UI.JAM.rounds(me)                                       -- what lies in the gun, as the host sent it
+    local id = UI.JAM.dyn(me:GetFocusedItemActor().ItemData, 13)
+    local gs = UI.gameState(getPC())
+    if not id or not gs or not UI.isA(gs, className(gs), "IcarusGameStateSurvival") then return nil, id end
+    local mg = UI.sub(gs, "InventoryContainerManager")
+    local list = mg and mg.Inventories
+    local k = id + 1                                             -- the game counts from 0, Lua from 1 (log 27 Dec, 0.20.2)
+    if not list or k < 1 or k > #list then return nil, id, list and #list end
+    local inv = unwrap(list[k])
+    if not valid(inv) then return nil, id, #list end
+    local sum, what = 0, {}
+    for i, s in ipairs(toList(inv.Slots.Slots)) do
+        local n = UI.row(s.ItemData, "ItemStaticData")
+        if n then
+            local c = UI.JAM.dyn(s.ItemData, 7)
+            what[#what + 1] = i .. ") " .. n .. " x" .. tostring(c)
+            -- an attachment lies in there too and made it one round too many (log 27 Dec: 3 against 2, 16 against 15)
+            if c and not n:find("Attachment", 1, true) then sum = sum + c end
+        end
+    end
+    return sum, id, #list, table.concat(what, ", ")
+end
+function UI.JAM.read(me)
+    local L, name, key = UI.GUN.parts(me)
+    if not L or L.old or not L.ammo or not L.fire then return nil end
+    local r = { name = name, key = key }
+    r.own = tonumber(L.ammo.LocalCurrentAmmo)
+    r.load, r.auto = UI.yes(L.ammo.Reloading), UI.yes(L.ammo.AwaitingAutoReload)
+    r.want, r.fire, r.last = UI.yes(L.fire.WantsFire), UI.yes(L.fire.IsFiring), tonumber(L.fire.LastFireTime)
+    local ok, a, b, c, e = pcall(UI.JAM.rounds, me)
+    if ok then r.host, r.id, r.of, r.what = a, b, c, e; if a then r.host = a - (UI.JAM.base[key] or 0) end else r.err = tostring(a):gsub("%s+", " ") end
+    logOnce("jamlink" .. name .. tostring(r.host ~= nil), "gun: %s, magazine is inventory %s of %s, rounds there %s, own side %s%s, slots: %s", name, tostring(r.id), tostring(r.of), tostring(r.host), tostring(r.own), r.err and ", " .. r.err or "", tostring(r.what))
+    return r, L
+end
+function UI.JAM.say(r) return string.format("own side %s, host %s, reloading %s, waits for reload %s, trigger %s, firing %s", tostring(r.own), tostring(r.host), tostring(r.load), tostring(r.auto), tostring(r.want), tostring(r.fire)) end
+function UI.JAM.log(...) local J = UI.JAM; J.n = J.n + 1; if J.n <= 60 then log(...) end end
+function UI.JAM.tick(me, now)
+    local J = UI.JAM
+    if not S.gunSync or not me or hasAuth(me) then J.G = nil; return end
+    if now < J.next then return end
+    J.next = now + 0.2
+    local r, L = J.read(me)
+    local G = J.G
+    if G and (not r or r.key ~= G.key) then                      -- put away: how it stood, putting it away is the user's way out
+        if G.ok >= 3 and G.r.own ~= G.r.host or G.r.load or G.r.fire or G.stuck then J.log("gun: %s put away with %s", G.name, J.say(G.r)) end
+        G = nil
+    end
+    if not r then J.G = nil; return end
+    if not G then G = { key = r.key, name = r.name, r = r, at = now, same = {}, ok = 0 }; J.G = G end
+    local p = G.r
+    G.r = r
+    if r.own ~= p.own or r.host ~= p.host or r.load ~= p.load or r.last ~= p.last or r.fire ~= p.fire then G.at, G.stuck = now, nil end
+    if val("worldSpeed") ~= 1 then G.fast = now end
+    if not r.own or not r.host then return end
+    -- always the same distance while the number of rounds changes: something else lies in there, not a jam
+    if G.ok < 3 and r.own ~= r.host and not r.load and now - G.at > 0.4 then
+        local d = r.host - r.own
+        if G.d ~= d then G.d, G.dn, G.ds = d, 0, {} end
+        if not G.ds[r.own] then G.ds[r.own], G.dn = true, G.dn + 1 end
+        if G.dn >= 3 then
+            J.base[r.key] = (J.base[r.key] or 0) + d
+            J.log("gun: %s, host always %+d, taken into account (slots: %s)", r.name, d, tostring(r.what))
+            G.d, G.same, G.ok = nil, {}, 0
+            return
+        end
+    end
+    if r.own == r.host then
+        if not G.same[r.own] then
+            G.same[r.own], G.ok = true, G.ok + 1
+            if G.ok == 3 then logOnce("jamok" .. r.name, "gun: %s, both sides count alike", r.name) end
+        end
+        if G.fix then J.log("gun: back in step at %d", r.own); G.fix = nil end
+        G.a = r.own
+        if (r.load or r.fire and not r.want) and now - G.at > 8 and not G.stuck then G.stuck = true; J.log("gun: %s hangs for 8 s with %s", r.name, J.say(r)) end
+        return
+    end
+    if now - G.at < 1.2 or r.load or r.want or G.stuck then return end
+    G.stuck = true                                               -- once per jam
+    J.log("gun: %s out of step for 1.2 s: %s; since they last agreed (%s) own side %s, host %s; game speed changed %s", r.name, J.say(r), tostring(G.a), G.a and tostring(r.own - G.a) or "?", G.a and tostring(r.host - G.a) or "?",
+        G.fast and string.format("%.0f s ago", now - G.fast) or "no")
+    if G.ok >= 3 and r.host >= 0 and (G.fixes or 0) < 20 then
+        G.fixes, G.fix = (G.fixes or 0) + 1, true
+        pcall(function() L.ammo.LocalCurrentAmmo = math.floor(r.host) end)
+    end
+end
+function UI.JAM.leave() UI.JAM.G, UI.JAM.base = nil, {} end                       -- world change, no game call
 ------------------------------------------------------------------------------
 -- Durability: the game's own request Cheat_SetDurabilityOnFocusedItem(value) on the network proxy. It is made in
 -- Blueprint like the teleport request that a server accepts from a client (0.4.0), and it only knows the item in
@@ -5507,7 +5676,7 @@ function UI.FX.tick(pc, me, now)
         end
         if m.look and e and now >= m.look then                   -- as strong as before? the server may add bonuses of its own
             m.look = nil
-            logOnce("fxstrong" .. rn .. e.now, "effects: %s is at %d %%, before %s %%", rn, e.now, tostring(m.want))
+            if F.auth then logOnce("fxstrong" .. rn .. e.now, "effects: %s is at %d %%, before %s %%", rn, e.now, tostring(m.want)) end  -- a client always reads 0
             if m.want and e.now > 0 and math.abs(e.now - m.want) > 1 then m.eff = clamp(math.floor(m.eff * m.want / e.now + 0.5), 1, 1000) end
         end
         if not F.auth and not (m.at and now < m.at) then
@@ -5544,6 +5713,161 @@ function UI.FX.text()
     if n == 0 then return "No effect on you." end
     return table.concat(t, ", ") .. (n > 6 and " and " .. n - 6 .. " more" or "")
 end
+
+------------------------------------------------------------------------------
+-- Rifle list (user, 27 Dec): the host makes the bullet, so only things the host itself counts can help a client's rifle.
+-- Reads the game's tables and writes every effect, attachment, ammo ... with a matching stat into rifle_stats.txt.
+-- Only reads, sends nothing. A few rows per frame; only names and numbers are kept.
+------------------------------------------------------------------------------
+UI.LST = { file = modDir .. "rifle_stats.txt" }
+UI.LST.WORDS = { "accura", "spread", "assist", "homing", "recoil", "projectile", "firearm", "rifle", "ranged", "crit", "pierc", "penetr", "aim", "gun", "bullet", "ammo", "reload" }
+UI.LST.SRC = {
+    { cls = "ModifierStatesTable", title = "EFFECTS", map = "GrantedStats", name = "ModifierName",
+      more = function(r) return string.format("type %s, merge %s, players %s", tostring(tonumber(r.Type)), tostring(tonumber(r.MergeType)), tostring(UI.yes(r.bEffectsPlayers))) end },
+    { cls = "TalentsTable", title = "TALENTS (your rank / all ranks: what each rank gives)", talents = true },
+    { cls = "AlterationsTable", title = "ATTACHMENTS (what they do)", map = "Stats", name = "DisplayName" },
+    { cls = "EquippableTable", title = "THINGS YOU WEAR OR HOLD", map = "GrantedStats" },
+    { cls = "ConsumableTable", title = "FOOD, DRINKS, TONICS", map = "Stats" },
+    { cls = "AmmoTypesTable", title = "AMMO", map = "Stats", all = true,
+      more = function(r) return string.format("damage %s, accuracy %s/%s", tostring(r.ProjectileDamage), tostring(r.ProjectileAccuracy.X), tostring(r.ProjectileAccuracy.Y)) end },
+    { cls = "FirearmDataTable", title = "GUNS", map = "Stats", all = true,
+      more = function(r) return string.format("spread hip %s/%s, sights %s/%s", tostring(r.HipAccuracy.X), tostring(r.HipAccuracy.Y), tostring(r.AimAccuracy.X), tostring(r.AimAccuracy.Y)) end },
+    { cls = "IcarusAttachmentsTable", link = true },
+    { cls = "ItemsStaticTable", title = "ITEMS (id for Item spawn)", items = true },
+}
+function UI.LST.match(n)
+    n = n:lower()
+    for _, w in ipairs(UI.LST.WORDS) do if n:find(w, 1, true) then return true end end
+    return false
+end
+function UI.LST.stats(map)                                       -- TMap<FStatsEnum, int32> -> "name value, ..."; second: one of them matches
+    local t, hit = {}, false
+    map:ForEach(function(k, v)                                   -- must return nothing: UE4SS drops exactly one nil per entry
+        local n, x
+        pcall(function() n = toStr(unwrap(k).Value) end)
+        pcall(function() x = tonumber(unwrap(v)) end)
+        if n and n ~= "None" then
+            t[#t + 1] = n .. " " .. tostring(x)
+            if UI.LST.match(n) then hit = true end
+        end
+    end)
+    table.sort(t)
+    return table.concat(t, ", "), hit
+end
+function UI.LST.start()
+    if UI.LST.J then return end
+    UI.LST.J = { s = 1, i = 0, out = {}, n = 0, has = {}, link = {}, bad = 0 }
+    UI.LST.last = nil
+    log("rifle list: started")
+end
+function UI.LST.ranks()                                          -- your talents: name of the row -> rank, plain data of the character
+    local own, n = {}, 0
+    pcall(function()
+        local ps = UI.sub(getPC(), "PlayerState")
+        if not ps then return end
+        for _, t in ipairs(toList(ps.ActiveCharacter.Talents)) do
+            local rn, r = toStr(t.RowName), tonumber(t.Rank)
+            if rn and r then own[rn], n = r, n + 1 end
+        end
+    end)
+    log("rifle list: %d talents of your own read", n)
+    return n > 0 and own or nil
+end
+function UI.LST.talent(J, rn, r)
+    if J.own == nil then J.own = UI.LST.ranks() or false end
+    logOnce("lsttal", "rifle list: reading the first talent (%s)", rn)
+    local t, hit = {}, false
+    for i, w in ipairs(toList(r.Rewards)) do
+        local s, h = UI.LST.stats(w.GrantedStats)
+        t[#t + 1] = i .. ") " .. (s ~= "" and s or "-")
+        hit = hit or h
+    end
+    if not hit then return end
+    local nm
+    pcall(function() nm = r.DisplayName:ToString() end)
+    J.n = J.n + 1
+    J.out[#J.out + 1] = string.format("%s (%s) [tree %s] you have %s of %d: %s", rn, tostring(nm), tostring(UI.row(r, "TalentTree")), J.own and tostring(J.own[rn] or 0) or "?", #t, table.concat(t, "  "))
+end
+function UI.LST.row(J, s, rn, r)
+    if s.talents then return UI.LST.talent(J, rn, r) end
+    if s.link then J.link[rn] = UI.row(r, "GrantedAlteration"); return end
+    if s.items then
+        local why = {}
+        local at = UI.row(r, "Attachments")
+        for _, q in ipairs({ { "AlterationsTable", at and J.link[at] }, { "EquippableTable", UI.row(r, "Equippable") }, { "ConsumableTable", UI.row(r, "Consumable") } }) do
+            local x = q[2] and J.has[q[1] .. "|" .. q[2]]
+            if x then why[#why + 1] = x end
+        end
+        if #why > 0 then J.n = J.n + 1; J.out[#J.out + 1] = rn .. ": " .. table.concat(why, " | ") end
+        return
+    end
+    logOnce("lstmap", "rifle list: reading the first list of stats (%s %s)", s.cls, rn)      -- a crash right after this line = this read
+    local t, hit = UI.LST.stats(r[s.map])
+    if not hit and not s.all then return end
+    local nm, more
+    if s.name then pcall(function() nm = r[s.name]:ToString() end) end
+    if s.more then pcall(function() more = s.more(r) end) end
+    J.n = J.n + 1
+    if hit then J.has[s.cls .. "|" .. rn] = t end
+    J.out[#J.out + 1] = rn .. (type(nm) == "string" and nm:find("%S") and " (" .. nm .. ")" or "") .. (more and " [" .. more .. "]" or "") .. ": " .. (t ~= "" and t or "-")
+end
+function UI.LST.creatures(J)                                     -- which creatures the bullets' own aim assist could use
+    J.out[#J.out + 1] = "\n== CREATURES NEAR YOU (aim assist target)"
+    local seen = {}
+    for _, e in ipairs(ESP.npcs or {}) do
+        if e.beast and not e.worm and not seen[e.cn] and valid(e.actor) then
+            seen[e.cn] = true
+            local g, r
+            pcall(function() g, r = e.actor.GenerateAimAssistTargetComponent, tonumber(e.actor.OverrideAimAssistCollisionRadius) end)
+            J.out[#J.out + 1] = string.format("%s: target %s, radius %s", e.cn, type(g) == "boolean" and tostring(g) or type(g) == "number" and tostring(g) or "not readable", tostring(r))
+        end
+    end
+end
+function UI.LST.tick()
+    local L = UI.LST
+    local J = L.J
+    if not J then return end
+    local s = L.SRC[J.s]
+    if not s then                                                -- tables done: creatures, stat names, file
+        if not J.cr then J.cr = true; pcall(L.creatures, J) end
+        J.wait = (J.wait or 0) + 1
+        if not PM.boostNames() and J.wait < 1000 then return end
+        J.out[#J.out + 1] = "\n== ALL STATS WITH A MATCHING NAME"
+        for _, n in ipairs(PM.names and PM.names.list or {}) do if L.match(n) then J.out[#J.out + 1] = n end end
+        L.J = nil
+        local f = io.open(L.file, "w")
+        if f then f:write("IcarusTrainer " .. VERSION .. ", " .. J.n .. " entries\n", table.concat(J.out, "\n"), "\n"); f:close() end
+        L.last = f and string.format("Done: %d entries in rifle_stats.txt, folder IcarusTrainer.", J.n) or "Could not write rifle_stats.txt."
+        log("rifle list: %d entries, %d rows not readable, %s", J.n, J.bad, f and L.file or "file not written")
+        toast(f and "Rifle list written: rifle_stats.txt" or "Could not write rifle_stats.txt")
+        return
+    end
+    local t = UI.ITM.table(s.cls)
+    if not J.names then
+        local ok, names = pcall(function() return t:GetRowNames() end)
+        J.names, J.i = ok and type(names) == "table" and names or {}, 0
+        log("rifle list: %s, %d rows", s.cls, #J.names)
+        if s.title then J.out[#J.out + 1] = "\n== " .. s.title .. (#J.names == 0 and " - table not readable" or "") end
+    end
+    local t0 = UI.wall()
+    for _ = 1, 25 do
+        J.i = J.i + 1
+        local rn = J.names[J.i]
+        if rn == nil or not t then J.s, J.names = J.s + 1, nil; return end
+        rn = tostring(rn)
+        if rn ~= "None" and rn ~= "" then
+            local ok, err = pcall(function() local r = UI.ITM.at(t, rn); if r then L.row(J, s, rn, r) end end)
+            if not ok then J.bad = J.bad + 1; logOnce("lstbad" .. s.cls, "rifle list: %s %s not readable: %s", s.cls, rn, (tostring(err):gsub("%s+", " "))) end
+        end
+        if UI.wall() - t0 > 0.003 then return end
+    end
+end
+function UI.LST.text()
+    local J = UI.LST.J
+    if J then return string.format("Reading... step %d of %d, %d found", math.min(J.s, #UI.LST.SRC), #UI.LST.SRC, J.n) end
+    return UI.LST.last or "Writes everything that could help rifles into rifle_stats.txt. Only reads, sends nothing."
+end
+function UI.LST.leave() UI.LST.J = nil end                       -- world change, no game call
 
 function UI.ITM.leave(now)                                       -- world change, no game call
     local I = UI.ITM
@@ -5747,6 +6071,10 @@ local function cardsFor(id)
                 { t = "slider", k = "atkRange", label = "Range", min = 10, max = 100, step = 5, fmt = "%d m" },
                 { t = "text", text = "The ring closes in until the hit. Red = after you, orange = not. Its size is not the reach. ATTACK = no time known." },
             } },
+            { title = "RIFLE LIST", items = {
+                { t = "button", label = "Write the list", fn = UI.LST.start },
+                { t = "text", text = UI.LST.text },
+            } },
             { title = "CREATURE MOVEMENT", items = {
                 { t = "toggle", k = "movePred", label = "Line to where it will be" },
                 { t = "slider", k = "moveSec", label = "Look ahead", min = 0.5, max = 5, step = 0.5, fmt = "%.1f s" },
@@ -5880,6 +6208,7 @@ local function cardsFor(id)
             { title = "RECOIL AND SPREAD", items = {
                 { t = "toggle", k = "noRecoil", label = "No recoil" },
                 { t = "toggle", k = "noSpread", label = "No spread", host = true },
+                { t = "toggle", k = "gunSync", label = "Unjam: keep the magazine in step (client)" },
                 { t = "text", text = "Recoil: also as client. Spread: the host fires the bullet. Shotgun pellets still spread." },
             } },
             { title = "BOW", items = {
@@ -6842,6 +7171,8 @@ function UI.onMapChange(why)
     UI.FIX.leave()
     UI.ITM.leave(os.clock())
     UI.FX.leave(os.clock())
+    UI.LST.leave()
+    UI.JAM.leave()
     cache.pc = nil
     UI.dropQueue()
     session.oldPawn, session.pawnAddr, session.level, session.hideAt = nil, "map-change", nil, nil
@@ -7011,8 +7342,10 @@ local function gameTick()
     UI.timed("freecam", FC.tick, pc, pawn, now)
     UI.timed("aim", UI.AIM.tick, pc, pawn, now)
     UI.timed("weapon", UI.GUN.tick, me, now)
+    UI.timed("jam", UI.JAM.tick, me, now)
     UI.timed("repair", UI.FIX.tick, pc, me, now)
     UI.timed("items", UI.ITM.tick, pc, me, now)
+    UI.timed("list", UI.LST.tick)
     UI.timed("effects", UI.FX.tick, pc, me, now)
     UI.applyTextSize()
 
